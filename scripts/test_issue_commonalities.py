@@ -12,12 +12,16 @@ SPEC=importlib.util.spec_from_file_location('fixes',ROOT/'shared/skills/issue-co
 fixes=importlib.util.module_from_spec(SPEC);SPEC.loader.exec_module(fixes)
 
 
+def git(repo,date,*args):
+    env={'GIT_AUTHOR_DATE':date,'GIT_COMMITTER_DATE':date,'GIT_AUTHOR_NAME':'T','GIT_AUTHOR_EMAIL':'t@example.com',
+         'GIT_COMMITTER_NAME':'T','GIT_COMMITTER_EMAIL':'t@example.com','PATH':'/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}
+    subprocess.run(['git','-C',str(repo),*args],check=True,capture_output=True,env=env)
+
+
 def commit(repo,message,files,date,tag=None):
     for name,text in files.items():
         path=repo/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text)
-    env={'GIT_AUTHOR_DATE':date,'GIT_COMMITTER_DATE':date,'GIT_AUTHOR_NAME':'T','GIT_AUTHOR_EMAIL':'t@example.com',
-         'GIT_COMMITTER_NAME':'T','GIT_COMMITTER_EMAIL':'t@example.com','PATH':'/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}
-    run=lambda *a: subprocess.run(['git','-C',str(repo),*a],check=True,capture_output=True,env=env)
+    run=lambda *a: git(repo,date,*a)
     run('add','-A');run('commit','-q','-m',message)
     if tag:run('tag','-a',tag,'-m',tag)
     return subprocess.run(['git','-C',str(repo),'rev-parse','HEAD'],capture_output=True,text=True).stdout.strip()
@@ -51,9 +55,9 @@ class FixHistory(unittest.TestCase):
         empty=[r for r in records if 'empty list' in r['subject']][0]
         self.assertEqual((empty['issues'],empty['closes'],empty['class_guess']),([12],[],'null-empty-limits'))
         summary=json.loads((out/'summary.json').read_text())
-        self.assertEqual(summary['tags'],{'total':3,'patch_releases':2,'within_24h_of_previous':1})
+        self.assertEqual(summary['tags'],{'total':3,'patch_releases':2,'within_24h_of_previous':1,'days_with_a_tag':2})
         manifest=json.loads((out/'manifest.json').read_text())
-        self.assertEqual((manifest['coverage']['non_merge_commits_scanned'],manifest['network']),(5,False))
+        self.assertEqual((manifest['coverage']['commits_scanned'],manifest['network']),(5,False))
         self.assertNotIn('feat: add the export',kinds)
 
     def test_refuses_existing_output_and_the_checkout(self):
@@ -61,6 +65,43 @@ class FixHistory(unittest.TestCase):
         self.assertEqual(fixes.main(['--repo-dir',str(self.repo),'--since','2026-01-01','--output',str(out)]),2)
         self.assertEqual(fixes.main(['--repo-dir',str(self.repo),'--since','2026-01-01','--output',str(self.repo/'out')]),2)
         self.assertFalse((self.repo/'out').exists())
+
+
+class PullRequestMerges(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.repo=Path(self.temp.name)/'repo';self.repo.mkdir()
+        subprocess.run(['git','init','-q','-b','main',str(self.repo)],check=True)
+        commit(self.repo,'feat: sign-in page',{'app/login.py':'v1'},'2026-02-01T10:00:00+00:00')
+        git(self.repo,'2026-02-02T10:00:00+00:00','checkout','-q','-b','fix/login-loop')
+        commit(self.repo,'fix: stop the login loop',{'app/login.py':'v2'},'2026-02-02T10:00:00+00:00')
+        commit(self.repo,'fix(login): address review\n\nCo-authored-by: R <r@example.com>',{'tests/test_login.py':'t'},'2026-02-02T11:00:00+00:00')
+        git(self.repo,'2026-02-02T12:00:00+00:00','checkout','-q','main')
+        git(self.repo,'2026-02-02T12:00:00+00:00','merge','-q','--no-ff','fix/login-loop','-m',
+            'Merge pull request #40 from org/fix/login-loop\n\nStop the redirect loop after sign-in')
+        commit(self.repo,'fix: correct the totals\n\nCo-authored-by: R <r@example.com>',{'app/totals.py':'v2'},'2026-02-03T10:00:00+00:00')
+
+    def tearDown(self):self.temp.cleanup()
+
+    def collect(self,name,*extra):
+        out=Path(self.temp.name)/name
+        self.assertEqual(fixes.main(['--repo-dir',str(self.repo),'--since','2026-01-01','--output',str(out),*extra]),0)
+        records=[json.loads(l) for l in (out/'fixes.jsonl').read_text().splitlines()]
+        return records,json.loads((out/'manifest.json').read_text())['coverage']
+
+    def test_reads_a_pull_request_as_one_landed_change(self):
+        records,coverage=self.collect('landed')
+        merged=[r for r in records if 40 in r['issues']]
+        self.assertEqual(len(records),2);self.assertEqual(len(merged),1)
+        self.assertEqual((merged[0]['subject'],merged[0]['kind'],merged[0]['tests_touched']),
+                         ('Stop the redirect loop after sign-in','fix',True))
+        self.assertEqual((coverage['commits_scanned'],coverage['pull_request_merges']),(3,1))
+        totals=[r for r in records if 'totals' in r['subject']][0]
+        self.assertNotEqual(totals['class_guess'],'auth-tenancy');self.assertNotIn('Co-authored-by',totals['body'])
+
+    def test_all_commits_skips_review_iterations(self):
+        records,coverage=self.collect('all','--all-commits')
+        self.assertEqual(sorted(r['subject'] for r in records),['fix: correct the totals','fix: stop the login loop'])
+        self.assertEqual((coverage['commits_scanned'],coverage['review_iteration_skipped']),(4,1))
 
 
 class Install(unittest.TestCase):

@@ -31,7 +31,11 @@ checkout; a version for a public place must be sanitized first.
    chosen ref's history for the window and writes one record per fix, revert or
    hotfix commit: subject, body, scope, referenced issues, areas and files
    touched, whether tests changed, a first-guess root-cause class, and the
-   release tags in the window with their patch cadence.
+   release tags in the window with their patch cadence. It reads the changes
+   that landed (the ref's first-parent line, with pull-request merges read by
+   their title), because commits made inside a pull request ("address review",
+   "fix failing checks") are iterations, not escaped bugs. Use `--all-commits`
+   only to study those iterations, and say which mode you used.
 
    ```sh
    python3 /path/to/issue-commonalities/scripts/collect_fixes.py \
@@ -44,7 +48,9 @@ checkout; a version for a public place must be sanitized first.
    regressions or incidents. Deep-read a bounded, explained sample: closed issues
    with a linked fix first, then reopened ones, then open ones with many reports.
 3. **Releases.** Release notes and changelog entries; patch releases cut soon
-   after a release are signals of escaped bugs.
+   after a release are signals of escaped bugs. Where a bot tags every merge,
+   patch cadence says nothing about quality: rely on reverts, hotfixes and fixes
+   of earlier fixes instead, and say so.
 4. **Lessons already encoded.** Agent instruction files (rules saying "never",
    "always", "because"), incident reports, post-mortems, after-action reviews,
    regression tests, code comments that cite an issue, hooks and lint rules. These

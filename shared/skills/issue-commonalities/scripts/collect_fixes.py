@@ -2,9 +2,13 @@
 """Collect a repository's fix history for the issue-commonalities workflow.
 
 Read-only and local: runs `git log` and `git tag` against a committed ref, never
-the working tree, and makes no network request. Writes one record per fix,
-revert or hotfix commit in the window, a summary and a manifest with coverage,
-into a NEW output directory (an existing one is never overwritten).
+the working tree, and makes no network request. By default it reads the changes
+that landed on the ref's first-parent line (squashed commits, direct commits and
+pull-request merges, the latter by their pull-request title), so commits made
+inside a pull request ("address review") are not counted as bugs; --all-commits
+reads every non-merge commit instead. Writes one record per fix, revert or
+hotfix in the window, a summary and a manifest with coverage, into a NEW output
+directory (an existing one is never overwritten).
 The root-cause class is a keyword guess, labelled "inferred": confirm it by
 reading the diff before counting it.
 """
@@ -17,7 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-VERSION = '1'
+VERSION = '2'
 
 CLASSES = {
     'config-drift': r'\benv\b|config|setting|variable|\bport\b|default|\.env|compose|mismatch|drift',
@@ -27,7 +31,7 @@ CLASSES = {
     'null-empty-limits': r'\bnull\b|\bnone\b|\bempty\b|undefined|\bzero\b|missing|\blimit|paginat|truncat|overflow|budget',
     'concurrency-ordering': r'\brace\b|concurren|retry|idempot|duplicate|deadlock|\bqueue|backlog|ordering|\block\b',
     'cache-staleness': r'cache|stale|invalidat|\bttl\b|reload|restart|rebuild',
-    'auth-tenancy': r'\bauth|permission|forbidden|\b401\b|\b403\b|\btoken|oidc|\bsso\b|\brole|tenant|cross.org|leak',
+    'auth-tenancy': r'\bauth(?:n|z|enticat\w*|ori[sz]\w*)?\b|permission|forbidden|\b401\b|\b403\b|\btoken|oidc|\bsso\b|\brole|tenant|cross.org|leak',
     'external-dependency': r'api change|rate.limit|\b429\b|expired|credential|\bkey\b|upstream|provider|vendor|outage|\baction\b',
     'resource-performance': r'\bslow|timeout|n\+1|memory|\boom\b|\bcpu\b|\bload\b|performance|unbounded|\bpoll',
     'ai-output': r'\bllm|\bmodel\b|prompt|\bjson\b|schema.valid|empty response|max_tokens|hallucinat|injection|temperature',
@@ -41,6 +45,10 @@ ISSUE_REF = re.compile(r'(?:\b(fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s+)?#(\d+)
 REVERTS = re.compile(r'This reverts commit ([0-9a-f]{7,40})')
 TESTS = re.compile(r'(^|/)(tests?|__tests__|e2e|spec)/|_test\.|\.test\.|\.spec\.|(^|/)test_[^/]+\.py$')
 SEMVER = re.compile(r'^v?(\d+)\.(\d+)\.(\d+)$')
+MERGE_PR = re.compile(r'^Merge pull request #(\d+) from \S+?/(\S+)')
+TRAILER = re.compile(r'^\s*(?:[A-Za-z-]+-by|Generated with|Change-Id|Signed-off-by)\b.*$|^\s*\W*Generated with .*$', re.I | re.M)
+ITERATION = re.compile(r'^(?:[a-z]+(?:\([^)]*\))?!?:\s*)?(?:address(?:es|ed)?\s+(?:self-)?review|resolve failing ci|apply review)', re.I)
+BRANCH_KIND = {'fix': 'fix', 'bugfix': 'fix', 'hotfix': 'hotfix', 'revert': 'revert'}
 
 
 def git(repo, *args):
@@ -51,6 +59,8 @@ def git(repo, *args):
 
 
 def kind_of(subject, body):
+    if ITERATION.match(subject):
+        return 'iteration'
     m = CONVENTIONAL.match(subject)
     ctype = m.group('type') if m else None
     if subject.startswith('Revert "') or ctype == 'revert' or REVERTS.search(body):
@@ -76,28 +86,52 @@ def area_of(path):
     return '/'.join(parts[:2]) if len(parts) > 2 else parts[0]
 
 
+def landed(subject, body):
+    """Return (subject, body, kind) for a commit, reading a pull-request merge by its title and branch."""
+    m = MERGE_PR.match(subject)
+    if not m:
+        return subject, body, kind_of(subject, body)
+    number, branch = m.groups()
+    lines = [line for line in body.splitlines() if line.strip()]
+    title = lines[0].strip() if lines else branch
+    rest = '\n'.join(lines[1:] + [f'#{number}', f'branch {branch}'])
+    kind = kind_of(title, rest)
+    prefix = re.split(r'[/-]', branch, maxsplit=1)[0].lower()
+    if kind in (None, 'iteration') and prefix in BRANCH_KIND:
+        kind = BRANCH_KIND[prefix]
+    return title, rest, kind
+
+
 def parse_log(raw):
     for record in raw.split('\x1e')[1:]:
         head, _, stat = record.partition('\x1d')
-        sha, date, subject, body = (head.split('\x1f') + ['', '', '', ''])[:4]
+        sha, date, parents, subject, body = (head.split('\x1f') + ['', '', '', '', ''])[:5]
         files = []
         for line in stat.strip().splitlines():
             cols = line.split('\t')
             if len(cols) == 3:
                 added, deleted, path = cols
                 files.append((path, int(added) if added.isdigit() else 0, int(deleted) if deleted.isdigit() else 0))
-        yield sha.strip(), date.strip(), subject.strip(), body.strip(), files
+        merge = len(parents.split()) > 1
+        yield sha.strip(), date.strip(), merge, subject.strip(), TRAILER.sub('', body).strip(), files
 
 
-def collect(repo, ref, since, until):
+def collect(repo, ref, since, until, all_commits=False):
     sha = git(repo, 'rev-parse', '--verify', f'{ref}^{{commit}}').strip()
     window = [f'--since={since}'] + ([f'--until={until}'] if until else [])
-    raw = git(repo, 'log', sha, '--no-merges', *window, '--format=%x1e%H%x1f%cs%x1f%s%x1f%b%x1d', '--numstat')
-    scanned, fixes = 0, []
-    for commit, date, subject, body, files in parse_log(raw):
-        scanned += 1
-        kind = kind_of(subject, body)
-        if not kind:
+    mode = ['--no-merges'] if all_commits else ['--first-parent', '--diff-merges=first-parent']
+    raw = git(repo, 'log', sha, *mode, *window, '--format=%x1e%H%x1f%cs%x1f%P%x1f%s%x1f%b%x1d', '--numstat')
+    counts, fixes = collections.Counter(), []
+    for commit, date, merge, subject, body, files in parse_log(raw):
+        counts['scanned'] += 1
+        counts['pull_request_merges'] += bool(merge and MERGE_PR.match(subject))
+        if merge and not MERGE_PR.match(subject):
+            counts['other_merges_skipped'] += 1
+            continue
+        subject, body, kind = landed(subject, body)
+        if kind == 'iteration':
+            counts['review_iteration_skipped'] += 1
+        if kind in (None, 'iteration'):
             continue
         m = CONVENTIONAL.match(subject)
         refs = ISSUE_REF.findall(subject + '\n' + body)
@@ -112,7 +146,7 @@ def collect(repo, ref, since, until):
             'tests_touched': any(TESTS.search(f) for f, _, _ in files),
             'class_guess': class_guess(subject + '\n' + body), 'class_evidence': 'inferred',
         })
-    return sha, scanned, fixes
+    return sha, counts, fixes
 
 
 def collect_tags(repo, sha, since, until):
@@ -154,7 +188,8 @@ def summarise(fixes, tags):
         'fixes_with_tests': sum(f['tests_touched'] for f in fixes),
         'reverts': [{'sha': f['sha'][:10], 'date': f['date'], 'subject': f['subject'][:120]} for f in fixes if f['kind'] == 'revert'],
         'tags': {'total': len(tags), 'patch_releases': sum(t['patch_release'] for t in tags),
-                 'within_24h_of_previous': sum(t['within_24h_of_previous'] for t in tags)},
+                 'within_24h_of_previous': sum(t['within_24h_of_previous'] for t in tags),
+                 'days_with_a_tag': len({t['date'] for t in tags})},
     }
 
 
@@ -165,6 +200,8 @@ def main(argv=None):
     parser.add_argument('--since', required=True, help='First day, YYYY-MM-DD')
     parser.add_argument('--until', help='Last day, YYYY-MM-DD (default: no limit)')
     parser.add_argument('--output', type=Path, required=True, help='A NEW private directory outside the checkout')
+    parser.add_argument('--all-commits', action='store_true',
+                        help='Read every non-merge commit, including those made inside pull requests')
     args = parser.parse_args(argv)
     for day in filter(None, [args.since, args.until]):
         datetime.date.fromisoformat(day)
@@ -175,7 +212,7 @@ def main(argv=None):
     if args.output.resolve().is_relative_to(repo):
         print('refusing to write inside the checkout', file=sys.stderr)
         return 2
-    sha, scanned, fixes = collect(repo, args.ref, args.since, args.until)
+    sha, counts, fixes = collect(repo, args.ref, args.since, args.until, args.all_commits)
     tags = collect_tags(repo, sha, args.since, args.until)
     summary = summarise(fixes, tags)
     args.output.mkdir(parents=True)
@@ -188,12 +225,17 @@ def main(argv=None):
         'tool': 'issue-commonalities/collect_fixes.py', 'version': VERSION,
         'collected_at': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
         'repo_dir': str(repo), 'ref': args.ref, 'sha': sha, 'since': args.since, 'until': args.until,
-        'coverage': {'non_merge_commits_scanned': scanned, 'fix_records': len(fixes), 'tags_in_window': len(tags),
-                     'class_guess': 'keyword heuristic; confirm by reading the diff'},
+        'coverage': {'mode': 'all non-merge commits' if args.all_commits else 'first-parent (landed changes)',
+                     'commits_scanned': counts['scanned'], 'pull_request_merges': counts['pull_request_merges'],
+                     'other_merges_skipped': counts['other_merges_skipped'],
+                     'review_iteration_skipped': counts['review_iteration_skipped'],
+                     'fix_records': len(fixes), 'tags_in_window': len(tags),
+                     'class_guess': 'keyword heuristic; confirm by reading the diff',
+                     'tags': 'if releases are cut automatically per merge, patch cadence is not an escaped-bug signal'},
         'network': False,
     }
     (args.output / 'manifest.json').write_text(json.dumps(manifest, indent=1))
-    print(f"{scanned} commits scanned at {sha[:10]}; {len(fixes)} fix records "
+    print(f"{counts['scanned']} commits scanned at {sha[:10]} ({'all' if args.all_commits else 'first-parent'}); {len(fixes)} fix records "
           f"({summary['by_kind']}); {summary['fixes_with_tests']} touched tests; "
           f"{len(tags)} tags, {summary['tags']['patch_releases']} patch releases.")
     return 0
