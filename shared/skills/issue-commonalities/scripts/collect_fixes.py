@@ -63,7 +63,9 @@ def kind_of(subject, body):
         return 'iteration'
     m = CONVENTIONAL.match(subject)
     ctype = m.group('type') if m else None
-    if subject.startswith('Revert "') or ctype == 'revert' or REVERTS.search(body):
+    # Only the subject or the body's first line: a squashed pull request lists its own
+    # commits, including reverts made inside it, in the body.
+    if subject.startswith('Revert "') or ctype == 'revert' or REVERTS.match(body.lstrip()):
         return 'revert'
     if ctype == 'hotfix' or re.search(r'\bhotfix\b', subject, re.I):
         return 'hotfix'
@@ -140,7 +142,7 @@ def collect(repo, ref, since, until, all_commits=False):
             'scope': (m.group('scope') if m else None) or None,
             'issues': sorted({int(n) for _, n in refs}),
             'closes': sorted({int(n) for word, n in refs if word}),
-            'reverts': REVERTS.findall(body),
+            'reverts': REVERTS.findall(body) if kind == 'revert' else [],
             'files': [f for f, _, _ in files], 'areas': sorted({area_of(f) for f, _, _ in files}),
             'lines_changed': sum(a + d for _, a, d in files),
             'tests_touched': any(TESTS.search(f) for f, _, _ in files),

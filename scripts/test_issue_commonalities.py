@@ -79,6 +79,8 @@ class PullRequestMerges(unittest.TestCase):
         git(self.repo,'2026-02-02T12:00:00+00:00','merge','-q','--no-ff','fix/login-loop','-m',
             'Merge pull request #40 from org/fix/login-loop\n\nStop the redirect loop after sign-in')
         commit(self.repo,'fix: correct the totals\n\nCo-authored-by: R <r@example.com>',{'app/totals.py':'v2'},'2026-02-03T10:00:00+00:00')
+        commit(self.repo,'feat: export view (#41)\n\n* fix: one\n\n* Revert "fix: one"\n\nThis reverts commit 0123456789abcdef.',
+               {'app/view.py':'v1'},'2026-02-04T10:00:00+00:00')
 
     def tearDown(self):self.temp.cleanup()
 
@@ -94,14 +96,14 @@ class PullRequestMerges(unittest.TestCase):
         self.assertEqual(len(records),2);self.assertEqual(len(merged),1)
         self.assertEqual((merged[0]['subject'],merged[0]['kind'],merged[0]['tests_touched']),
                          ('Stop the redirect loop after sign-in','fix',True))
-        self.assertEqual((coverage['commits_scanned'],coverage['pull_request_merges']),(3,1))
+        self.assertEqual((coverage['commits_scanned'],coverage['pull_request_merges']),(4,1))
         totals=[r for r in records if 'totals' in r['subject']][0]
         self.assertNotEqual(totals['class_guess'],'auth-tenancy');self.assertNotIn('Co-authored-by',totals['body'])
 
     def test_all_commits_skips_review_iterations(self):
         records,coverage=self.collect('all','--all-commits')
         self.assertEqual(sorted(r['subject'] for r in records),['fix: correct the totals','fix: stop the login loop'])
-        self.assertEqual((coverage['commits_scanned'],coverage['review_iteration_skipped']),(4,1))
+        self.assertEqual((coverage['commits_scanned'],coverage['review_iteration_skipped']),(5,1))
 
 
 class Install(unittest.TestCase):
