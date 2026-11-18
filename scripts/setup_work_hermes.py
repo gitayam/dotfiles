@@ -73,12 +73,14 @@ def link(path,target,apply,backup_dir=None):
     path.symlink_to(target)
 
 
-def install_issue_strategy(target,apply,platform='generic'):
-    source=REPO/'shared/skills/issue-strategy'
+def install_shared_skill(name,target,apply,platform='generic'):
+    """Install shared/skills/<name> with the platform's adapter as its SKILL.md."""
+    source=REPO/'shared/skills'/name
+    label=name.replace('-',' ')
     if platform not in {'generic','claude-code','hermes','codex'}:
-        raise ValueError('Unknown issue strategy adapter.')
+        raise ValueError(f'Unknown {label} adapter.')
     if not (source/'SKILL.md').is_file():
-        raise FileNotFoundError('Issue strategy source is missing; use the complete dotfiles checkout.')
+        raise FileNotFoundError(f'{label.capitalize()} source is missing; use the complete dotfiles checkout.')
     entry=source/'SKILL.md' if platform=='generic' else source/'adapters'/(platform+'.md')
     for path in sorted(source.rglob('*')):
         if path.is_file() and path.suffix in {'.md','.py'} and '__pycache__' not in path.parts:
@@ -86,6 +88,10 @@ def install_issue_strategy(target,apply,platform='generic'):
             if relative.parts[0]=='adapters':continue
             content=entry.read_bytes() if relative==Path('SKILL.md') else path.read_bytes()
             write(target/relative,content,apply,0o700 if relative.parts[0]=='scripts' else 0o600)
+
+
+def install_issue_strategy(target,apply,platform='generic'):
+    install_shared_skill('issue-strategy',target,apply,platform)
 
 
 def hermes_config(existing, routes, workspace, default='local', company_roles=False, auxiliary_models=None):
@@ -388,6 +394,9 @@ recovery. A same-LAN public-edge round trip is not different-network acceptance.
     install_issue_strategy(hh/'skills/management/issue-strategy',a.apply,'hermes')
     install_issue_strategy(w/'.claude/skills/issue-strategy',a.apply,'claude-code')
     install_issue_strategy(claude_dir/'skills/issue-strategy',a.apply,'claude-code')
+    install_shared_skill('issue-commonalities',hh/'skills/management/issue-commonalities',a.apply,'hermes')
+    install_shared_skill('issue-commonalities',w/'.claude/skills/issue-commonalities',a.apply,'claude-code')
+    install_shared_skill('issue-commonalities',claude_dir/'skills/issue-commonalities',a.apply,'claude-code')
     if a.scope=='workspace':
         codex_skill=state/'skills/codex/issue-strategy'
         install_issue_strategy(codex_skill,a.apply,'codex')
