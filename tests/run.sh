@@ -243,6 +243,37 @@ ugr_safe() {
 }
 check "update_git_repos: no code from folder names, cwd kept, no safe.directory pile-up" ugr_safe
 
+stack_notice() {
+  local d="$WORK/stack" sh out rc=0
+  mkdir -p "$d/bin"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$STACK_LOG"\nprintf "  → Selected release available: stable v9.9.9 (abc123)\\n"\n' > "$d/bin/hermes"
+  chmod +x "$d/bin/hermes"
+  for sh in bash zsh; do
+    command -v $sh >/dev/null || continue
+    : > "$d/calls.log"
+    out=$(env -i HOME="$H" PATH=/usr/bin:/bin STACK_LOG="$d/calls.log" HERMES_BIN="$d/bin/hermes" $sh -c \
+      'source ~/.zsh_apps >/dev/null 2>&1; stack_update_notice gh llama.cpp node@24' 2>&1)
+    [[ $(grep -c 'llama.cpp was upgraded' <<<"$out") -eq 1 ]] || { echo "$sh: llama.cpp notice wrong: $out"; rc=1; }
+    [[ $(grep -c 'Node was upgraded' <<<"$out") -eq 1 ]] || { echo "$sh: Node notice wrong: $out"; rc=1; }
+    [[ $(grep -c 'a newer Hermes release is offered' <<<"$out") -eq 1 ]] || { echo "$sh: no Hermes notice: $out"; rc=1; }
+    grep -q 'v9.9.9' <<<"$out" || { echo "$sh: no version in the notice: $out"; rc=1; }
+    ! grep -q 'gh' <<<"$out" || { echo "$sh: printed for gh: $out"; rc=1; }
+    grep -qv -- '^update --check$' "$d/calls.log" && { echo "$sh: hermes was called with: $(cat "$d/calls.log")"; rc=1; }
+    [[ "$(grep -c . "$d/calls.log")" -eq 1 ]] || { echo "$sh: hermes not called exactly once with only update --check: $(cat "$d/calls.log")"; rc=1; }
+  done
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$STACK_LOG"\nprintf "✓ Up to date with the latest release (stable v9.9.9).\\n"\n' > "$d/bin/hermes"
+  out=$(env -i HOME="$H" PATH=/usr/bin:/bin STACK_LOG="$d/calls.log" HERMES_BIN="$d/bin/hermes" bash -c \
+    'source ~/.zsh_apps >/dev/null 2>&1; stack_update_notice gh' 2>&1)
+  local rc_up=$?
+  [[ -z "$out" && $rc_up -eq 0 ]] || { echo "up-to-date hermes printed or failed: rc=$rc_up out=$out"; rc=1; }
+  out=$(env -i HOME="$H" PATH=/usr/bin:/bin STACK_LOG="$d/calls.log" HERMES_BIN=/nonexistent/hermes bash -c \
+    'source ~/.zsh_apps >/dev/null 2>&1; stack_update_notice' 2>&1)
+  local rc_none=$?
+  [[ -z "$out" && $rc_none -eq 0 ]] || { echo "missing hermes printed or failed: rc=$rc_none out=$out"; rc=1; }
+  return $rc
+}
+check "stack_update_notice: prints for stack formulae and an offered Hermes release, runs only update --check, prints nothing otherwise" stack_notice
+
 zip_aes() {
   local d="$WORK/zip" sz
   sz=$(command -v 7zz || command -v 7z)

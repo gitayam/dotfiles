@@ -52,10 +52,13 @@ guard. Recheck installed scheduler fingerprints and behavior after an upgrade.
 ## Current release and upgrade review
 
 November 18 audit: Hermes CLI 0.23.2 and Orca 0.2.25 matched stable releases on
-both Macs. The work Mac has run Hermes 0.23.3 since November 21 (see the
-`hermes` entry below). The native graph and cancellation acceptance was repeated
-on that revision on November 22 and its receipt names it; see "Repeating the
-acceptance after a runtime update". Paperclip 2026.1117.0 is newer than the accepted 2026.1106.0 runtime.
+both Macs. The work Mac ran Hermes 0.23.3 from November 21 and the native graph
+and cancellation acceptance was repeated on that revision on November 22. The
+Desktop app installed 0.23.4 on November 25, which stood unaccepted for three
+days; on November 28 the operator updated to 0.23.5 with the board idle and
+repeated the acceptance on it the same hour, and the receipt names that
+revision. Read the installed version from the audit's `hermes` entry, not from
+this paragraph; see "Repeating the acceptance after a runtime update". Paperclip 2026.1117.0 is newer than the accepted 2026.1106.0 runtime.
 Its [release notes](https://github.com/paperclipai/paperclip/releases/tag/v2026.1117.0)
 change child workspace and rollback contracts. Keep the qualified runtime until
 a separate canary and backup/restore test accept the replacement. The isolated
@@ -207,6 +210,22 @@ and Paperclip started it again 35 seconds later without anyone asking. A phase
 with a failed first run of that shape and one succeeded run has had one
 writer. The margin is thin under load: the wait is part of the pinned launcher,
 so widening it is a contract change with its own acceptance.
+
+The same battery on Hermes 0.23.5, November 28, on an idle board with nothing
+else of the operator running: 12 native runs, 11 succeeded and one was
+cancelled on purpose; none was refused, and every helper passed at the first
+attempt in about fifteen minutes. Before it, the update itself was checked:
+the root configuration, the three role configurations and prompts and the six
+installed skill copies were byte-equal to their backups, the gateway booted
+with the board's limits, and a developer card and a reviewer card completed.
+What this does not show: the path under load, which is where the one refused
+launch of November 22 came from.
+
+`update_all` (the app upgrade command in `shared/zsh/.zsh_apps`) does not
+update the stack. Since November 28 it ends with `stack_update_notice`, which
+only prints: which upgraded formulae sit under the stack (`llama.cpp`, `ggml`,
+`ollama`, Node) and whether `hermes update --check` offers a release. A
+running `llama-server` keeps the old version until it is restarted.
 
 To stop only this monitor, use
 `launchctl bootout gui/$(id -u)/io.zenithflow.agent-audit`. Keep its latest
