@@ -17,7 +17,8 @@ git_clone() - Clone a repository to the ~/Documents/Git/ directory with options 
 
 zipfile() - Create a zip archive of specified files or directories
 mkd() - Create a directory and change to it, or create multiple directories
-update_all() - Update brew packages, macOS software, git repositories, and clear cache
+update_all() - Update brew packages, macOS software, git repositories, and clear cache; ends with stack_update_notice
+stack_update_notice() - After app upgrades, print what the agent stack needs (prints only)
 backup() - Create a backup of files or directories with timestamp
 cdl() - Change to a directory and list its contents
 reset_file() - Reset a file's content to empty, create a backup, and open in nano editor

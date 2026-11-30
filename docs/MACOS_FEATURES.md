@@ -105,7 +105,7 @@ Complete feature inventory for zsh configuration files in `/Users/sac/Git/dotfil
 - `run-element()` - Open Element app with optional profile
 - `run-firefox()` - Open Firefox with optional profile
 - `run-discord()` - Open Discord with optional profile
-- `update_all()` - Update brew, App Store apps, macOS, git repos
+- `update_all()` - Update brew, App Store apps, macOS, git repos; ends with `stack_update_notice`, which prints what the agent stack needs and changes nothing
 
 ### Aliases:
 - `kp="keepassxc"`

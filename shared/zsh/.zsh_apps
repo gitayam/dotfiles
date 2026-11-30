@@ -426,10 +426,44 @@ run-discord(){
     cd - # go back to the previous directory
 }
 
+# After app upgrades: say what the agent stack needs (prints only; installs and restarts nothing)
+stack_update_notice() {
+    local name bin out line
+    for name in "$@"; do
+        case "$name" in
+            llama.cpp|ggml)
+                echo "Agent stack: $name was upgraded. A running llama-server keeps the old version until it is restarted: restart it, then ask it for a completion."
+                ;;
+            ollama)
+                echo "Agent stack: ollama was upgraded. Restart its server if one is running, then ask it for a completion."
+                ;;
+            node|node@*)
+                echo "Agent stack: Node was upgraded. Check that Paperclip and Orca still start."
+                ;;
+        esac
+    done
+    bin="${HERMES_BIN:-$HOME/.local/bin/hermes}"
+    if [[ -f "$bin" && -x "$bin" ]]; then
+        out=$("$bin" update --check 2>/dev/null)
+        line=$(printf '%s\n' "$out" | grep 'release available' | head -1)
+        if [[ -n "$line" ]]; then
+            line="${line#"${line%%[![:space:]]*}"}"
+            case "$line" in
+                "→"*) line="${line#→}" ;;
+                "->"*) line="${line#->}" ;;
+            esac
+            line="${line#"${line%%[![:space:]]*}"}"
+            echo "Agent stack: a newer Hermes release is offered ($line). On a Mac that runs a board, update with the board idle, then run a canary card and repeat any acceptance that names the runtime."
+        fi
+    fi
+    return 0
+}
+
 # Update everything: Homebrew, App Store apps and macOS software updates
 update_all(){
+    local stack_outdated=""
     sudo echo "Updating brew" # using sudo with echo to get user password, sudo used for softwareupdate
-    brew update && brew upgrade && brew cleanup && brew doctor
+    brew update && { stack_outdated=$(brew outdated --formula --quiet 2>/dev/null); brew upgrade && brew cleanup && brew doctor; }
     echo "Updating App Store apps"
     if command -v mas >/dev/null 2>&1; then
         mas upgrade
@@ -456,4 +490,5 @@ update_all(){
     update_git_repos
     echo "Clearing cache"
     clear
+    stack_update_notice $(printf '%s\n' "$stack_outdated")
 }
