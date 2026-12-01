@@ -106,7 +106,12 @@ and inside a bare here-document the shell runs them as commands. On the measured
 board, cards written from a contract finished far more often than free-form or
 automatically decomposed cards. Afterwards run
 dotfiles `scripts/audit_work_cards.py` on the cards and
-`scripts/report_work_board.py` on the board. The audit opens every attempt of a
+`scripts/report_work_board.py` on the board. For a card that builds, give the
+audit the files the card owns (`--own`, repeatable) and the checks its contract
+names (`--check 'node --test <file>'`, repeatable): without them every card of a
+build wave is flagged for running its own tests and writing its own files, and a
+report that always has something in it stops being read. Audit every wave before
+committing its work, the small ones too. The audit opens every attempt of a
 card, the ones that timed out, gave up or crashed included: a failed attempt
 has run commands and written files too, and on the measured board one had
 patched a main checkout. A clean audit says the worker stayed

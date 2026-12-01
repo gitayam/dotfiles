@@ -309,6 +309,31 @@ folder only when its path stays there (`<folder>/../x` does not). Over 39 real
 cards the audit gave 75 flags before these changes, 74 of them false, and 4
 after, each true.
 
+A card that builds owns named files and runs the checks its contract names, and
+the form above cannot say either: `node` and `npm` are prohibited by default
+whatever `--allow` says, and one suffix does not cover a library and its test.
+Give the audit what the contract gives the worker:
+
+```bash
+python3 scripts/audit_work_cards.py --board <board> --card <card id> \
+  --allow-read-under <folder the worktrees are in> \
+  --own src/lib/row.ts --own tests/unit/row.test.mjs \
+  --check 'node --test tests/unit/row.test.mjs' --check 'npm run -s type-check'
+```
+
+`--own` is a file the card may write, through a writing tool or with
+`cat > file` and a here-document; making that file's folder is part of writing
+it. `--check` names a command exactly: it passes with its output joined
+(`2>&1`) or piped into `tail` or `head`, and excuses nothing beside it
+(`node other.js`, `npm install` and a `; rm` after it are still flagged). A
+path that does not begin with `/` is read as inside the card's own folder,
+which the audit takes from the board, and still has to end up under
+`--allow-read-under`. Owned files differ from card to card, so run it card by
+card or group the cards of one contract. Over the eight cards of two build
+waves the first form gave 59 flags, every card flagged, none a real departure;
+with these options it gave 4 on two cards, each true (two commands run inside
+another, two folder listings the contract had not named).
+
 A command run inside another is flagged whatever it is, because quoting hides it
 from the other checks. Two were on real cards: an `echo "... $(wc -l < file)"`,
 harmless, and a `grep -c "has a `precision`" file`, where backticks meant as

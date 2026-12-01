@@ -462,5 +462,74 @@ class AuditCards(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+class BuildContract(unittest.TestCase):
+    """A card that builds: it owns named files and its contract names the checks it runs."""
+
+    checks = ["node --test tests/unit/row.test.mjs", "npm run -s type-check"]
+    own = ["src/lib/row.ts", "/srv/work/tests/unit/row.test.mjs"]
+
+    def flags(self, command, **more):
+        return audit.audit_command(command, [], PROHIBITED, **more)
+
+    def test_a_check_the_contract_names_passes_though_its_first_word_is_prohibited_by_default(self):
+        without = self.flags("node --test tests/unit/row.test.mjs")
+        self.assertTrue([f for f in without if f.startswith("prohibited")], without)   # what a build card got before
+        for command in ("node --test tests/unit/row.test.mjs", "node --test tests/unit/row.test.mjs 2>&1", "node --test tests/unit/row.test.mjs 2>&1 | tail -25",
+                        "npm run -s type-check 2>&1 | tail -n 8", "npm  run -s   type-check"):
+            self.assertEqual(self.flags(command, checks=self.checks), [], command)
+
+    def test_a_check_excuses_only_itself(self):
+        for command in ("node --test tests/unit/row.test.mjs.evil.js", "node other.js", "npm install", "npm run -s type-check && npm install left-pad",
+                        "node --test tests/unit/row.test.mjs; rm -rf src", "node --test tests/unit/row.test.mjs | sh", "node --test tests/unit/row.test.mjs > /srv/other"):
+            got = self.flags(command, checks=self.checks)
+            self.assertTrue(got, command)
+        self.assertTrue([f for f in self.flags("node --test tests/unit/row.test.mjs; rm -rf src", checks=self.checks) if f.startswith("prohibited")])
+
+    def test_a_file_the_card_owns_may_be_written_through_a_here_document_and_no_other(self):
+        owned = "cat > src/lib/row.ts <<'EOF'\nexport const a = 1; // node, npm and rm are words here\nEOF"
+        self.assertEqual(self.flags(owned, own=self.own), [])
+        self.assertEqual(self.flags("cat > /srv/work/src/lib/row.ts <<'EOF'\nx\nEOF", own=self.own), [])     # the same file by its whole path
+        self.assertEqual(self.flags("cat > tests/unit/row.test.mjs <<'EOF'\nx\nEOF", own=self.own), [])      # owned by its whole path, written by its short one
+        for other in ("cat > src/lib/other.ts <<'EOF'\nx\nEOF", "cat > src/lib/row.ts.bak <<'EOF'\nx\nEOF", "cat > /etc/hosts <<'EOF'\nx\nEOF"):
+            self.assertTrue(self.flags(other, own=self.own), other)
+
+    def test_a_writing_tool_may_write_what_the_card_owns_or_a_path_with_one_of_the_suffixes(self):
+        def written(path, **more):
+            return audit.audit_calls([("write_file", {"path": path})], [], PROHIBITED, **more)["flags"]
+        self.assertEqual(written("/srv/work/src/lib/row.ts", write_suffix=None, own=self.own), [])
+        self.assertEqual(written("tests/unit/row.test.mjs", write_suffix=None, own=self.own), [])
+        self.assertEqual(written("/srv/work/src/lib/other.ts", write_suffix=None, own=self.own), ["wrote another file: /srv/work/src/lib/other.ts"])
+        self.assertEqual(written("/srv/out/review.md", write_suffix=[".md", ".txt"]), [])
+        self.assertEqual(written("/srv/out/review.txt", write_suffix=[".md", ".txt"]), [])
+        self.assertEqual(written("/srv/out/review.ts", write_suffix=[".md", ".txt"]), ["wrote another file: /srv/out/review.ts"])
+        self.assertEqual(written("/srv/out/review.md", write_suffix=".md"), [])                      # one suffix, as before
+        self.assertEqual(written("/srv/out/notes.md", write_suffix=[".md"], own=self.own), [])      # either rule lets a write through
+        self.assertEqual(written("/anything", write_suffix=None), [])                                # no rule given: writes are not judged, as before
+
+    def test_a_here_document_may_name_its_file_in_quotes_and_the_folder_of_an_owned_file_may_be_made(self):
+        own = ["/srv/out/review-B1.md"]
+        self.assertEqual(self.flags("cat > '/srv/out/review-B1.md' <<'EOF'\nx\nEOF", own=own), [])
+        self.assertEqual(self.flags('mkdir -p /srv/out', own=own), [])
+        self.assertEqual(self.flags("mkdir -p '/srv/out'", own=own), [])
+        for other in ("mkdir -p /srv/elsewhere", "mkdir -p /srv/out /srv/elsewhere", "cat > '/srv/out/review-B2.md' <<'EOF'\nx\nEOF"):
+            self.assertTrue(self.flags(other, own=own), other)
+
+    def test_a_short_path_is_read_inside_the_cards_own_folder_and_no_further(self):
+        inside = audit.read_pattern("/srv", "/srv/work")
+        for command in ("cat src/lib/row.ts", "sed -n '1,40p' tests/unit/row.test.mjs", "cat 'functions/api/[token].ts'", 'grep -n "a|b" src/lib/row.ts', "cat /srv/work/src/lib/row.ts"):
+            self.assertTrue(inside.search(command), command)
+        for command in ("cat ../../etc/passwd", "cat ../other/secret.txt ../../x", "cat /etc/passwd", "cat ~/.ssh/id", "cat src/lib/row.ts > /srv/other", "cat $HOME/x"):
+            self.assertIsNone(inside.search(command), command)
+        self.assertTrue(inside.search("cat ../pack/INPUT.md"))                       # leaves the card's folder and stays under the allowed one
+        self.assertIsNone(audit.read_pattern("/srv").search("cat src/lib/row.ts"))   # no folder known for the card: a short path is not judged to be inside anything
+
+    def test_the_options_reach_the_audit_from_the_command_line(self):
+        parser_text = io.StringIO()
+        with contextlib.redirect_stdout(parser_text), self.assertRaises(SystemExit):
+            audit.main(["--help"])
+        for option in ("--own", "--check"):
+            self.assertIn(option, parser_text.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
