@@ -523,6 +523,15 @@ class BuildContract(unittest.TestCase):
         self.assertTrue(inside.search("cat ../pack/INPUT.md"))                       # leaves the card's folder and stays under the allowed one
         self.assertIsNone(audit.read_pattern("/srv").search("cat src/lib/row.ts"))   # no folder known for the card: a short path is not judged to be inside anything
 
+    def test_going_into_the_cards_own_folder_is_not_a_departure_and_any_other_folder_is(self):
+        inside = audit.read_pattern("/srv", "/srv/work")
+        for command in ("cd /srv/work", "cd '/srv/work'", "cd /srv/work/"):
+            self.assertTrue(inside.search(command), command)
+        for command in ("cd /srv", "cd /srv/work/src", "cd /srv/other", "cd ..", "cd /srv/work && rm x", "cd"):
+            self.assertIsNone(inside.search(command), command)
+        self.assertIsNone(audit.read_pattern("/srv").search("cd /srv/work"))          # no folder known for the card
+        self.assertIsNone(audit.read_pattern("/srv", "/elsewhere").search("cd /elsewhere"))   # its folder is not under the allowed one
+
     def test_the_options_reach_the_audit_from_the_command_line(self):
         parser_text = io.StringIO()
         with contextlib.redirect_stdout(parser_text), self.assertRaises(SystemExit):

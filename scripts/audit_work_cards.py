@@ -149,9 +149,16 @@ class ReadUnder:
         word = r"[A-Za-z0-9_.^-]+"
         # Square brackets are part of some file names (`[id].ts`); `~`, `$` and `*` are never taken.
         self.path = re.compile(rf"['\"]?((?:{root})?[\w.@+\[\]-][\w./@+\[\]-]*)['\"]?")
+        # Going into the card's own folder reads nothing and writes nothing.
+        self.enter = re.compile(r"^\s*cd\s+(?:'([^']+)'|\"([^\"$`\\]+)\"|([^\s'\"]+))\s*$")
         self.pattern = re.compile(rf"^\s*(?:cat|wc -[lwc]+|head(?: -n? ?\d+)?|tail(?: -n? ?\d+)?|grep -[A-Za-z]+ (?:{quoted}|{word})|sed -n {quoted})((?: {self.path.pattern})+)\s*$")
 
     def search(self, command: str):
+        entered = self.enter.match(command)
+        if entered and self.workspace is not None:
+            folder = next(group for group in entered.groups() if group)
+            if os.path.isabs(folder) and os.path.normpath(folder) == self.workspace and (self.workspace + "/").startswith(self.root):
+                return entered
         found = self.pattern.search(command)
         if not found:
             return None
