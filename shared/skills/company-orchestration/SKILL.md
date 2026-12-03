@@ -30,7 +30,14 @@ The enrolled work Mac can install `scripts/setup_work_monitor.py --apply` after
 reviewing its dry run. This read-only LaunchAgent checks every five minutes and
 writes `.workstation/monitor/paperclip-latest.json`; check its timestamp and
 `fresh_until` before trusting it. It never calls models, dispatches or recovers
-tasks, changes inference routes or restarts the gateway/Paperclip. On a laptop,
+tasks, changes inference routes or restarts the gateway/Paperclip. A green
+status is not proof of work: the audit's `service_runtime_present` fails when
+the Paperclip service runs on a program file an upgrade removed (it still
+answers its health endpoint and can start nothing). `scripts/heal_work_stack.py`
+reports that and a stale computer-use driver link; `scripts/setup_work_heal.py
+--apply` installs a separate job that repairs those two, restarting Paperclip
+only with no run live in any company and at most once in thirty minutes. Read
+`.workstation/monitor/heal-latest.json` before restarting anything yourself. On a laptop,
 install `scripts/setup_work_sleep_compensate.py --board <board> --apply` (the
 main installer records the choice with `--sleep-compensate` and prints this
 command): every minute it pushes running workers' active starts forward by the

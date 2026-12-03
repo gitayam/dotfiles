@@ -165,6 +165,46 @@ model reads no images and their runs are unattended, so desktop work belongs in 
 attended session of the root profile. Use, checks and a fix per symptom:
 [hermes-computer-use.md](hermes-computer-use.md).
 
+### Faults that look healthy, and the job that repairs two of them
+
+Some faults leave every status green and stop the work. Two have been seen on
+a work Mac, each silent until someone needed the thing:
+
+- **The Paperclip service on a removed program file.** Homebrew upgraded Node
+  and removed the build the service had been started from. The service went
+  on answering its health endpoint for about thirty hours, the audit passed,
+  and every run it was asked to start failed at once (`spawn … ENOENT`). The
+  audit now reads the program file of the process listening on the service's
+  port and fails `service_runtime_present` when that file is gone; its report
+  carries the path under `service.runtime`. A removed file keeps its old name
+  in the system's listing, which is what makes this readable.
+- **The computer-use driver link.** See "Computer use on the work Mac".
+
+`python3 scripts/heal_work_stack.py` reports both and changes nothing. With
+`--apply` it restarts the Paperclip service when its program file is gone
+**and no run is live in any company on the instance**, and repoints
+`/Applications/CuaDriver.app` at the driver Hermes selected (a real app there
+is left alone). Each repair is tried at most once in thirty minutes; a restart
+that did not help is left for a person. It touches no model, task, profile,
+gateway or configuration, and exits 1 while a fault remains.
+
+```sh
+python3 scripts/heal_work_stack.py                 # what it finds, and what it would do
+python3 scripts/setup_work_heal.py                 # inspect the dry run of the scheduled job
+python3 scripts/setup_work_heal.py --apply         # every ten minutes, as io.zenithflow.stack-heal
+python3 scripts/setup_work_heal.py --remove --apply
+```
+
+The job writes `~/zenithflow/.workstation/monitor/heal-latest.json` on every
+run and one line to `logs/stack-heal.log` only when it found something. The
+five-minute audit stays read-only; the repair is a separate job so that either
+can be removed without the other.
+
+What it does not repair, on purpose: a runtime that updated itself (the
+acceptance has to be repeated by a person), a role whose settings changed, a
+card that waits for an answer or ran out of steps, and anything that would
+need a restart with work in flight.
+
 ### Remote fallback setup and task ownership
 
 `hermes fallback add` is interactive. The installed CLI accepts structured JSON
