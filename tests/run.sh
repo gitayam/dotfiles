@@ -764,14 +764,17 @@ case "$1 $2" in
   "tools enable") touch "$s/.on-${!#}" ;;
   "kanban init") touch "$s/kanban.db" ;;
   "status "*) echo "  Gateway:      ✗ stopped" ;;
-  "computer-use status") echo "  ✓ Runtime contract ready (Hermes PM pin)." ;;
+  "computer-use status") [ -n "$FAKE_CUA" ] && echo "cua-driver: installed at $FAKE_CUA (9.9.9)"
+                         echo "  ✓ Runtime contract ready (Hermes PM pin)." ;;
   "computer-use permissions") echo "  ✅ Accessibility"; echo "  ✅ Screen Recording" ;;
   "computer-use screen") echo "stopped" ;;
 esac
 FAKE
 chmod +x "$HS/bin/hermes"
 printf 'providers:\n  z1:\n    models:\n      glm-5.3-flash: {}\nmodel:\n  provider: z1\n' > "$HS/home/.hermes/config.yaml"
-hs_run() { env -u DISPLAY -u WAYLAND_DISPLAY HOME="$HS/home" HERMES_HOME="$HS/home/.hermes" DOTFILES="$REPO" \
+# HERMES_SETUP_CUA_APP always points into the scratch dir: no test may touch the real /Applications
+hs_run() { env -u DISPLAY -u WAYLAND_DISPLAY HOME="${HS_HOME:-$HS/home}" HERMES_HOME="${HS_HOME:-$HS/home}/.hermes" \
+             DOTFILES="$REPO" HERMES_SETUP_CUA_APP="$HS/Applications/CuaDriver.app" \
              PATH="$HS/bin:$PATH" bash "$REPO/shared/bin/hermes-setup" "$@"; }
 hs_report_changes_nothing() {
   local before; before=$(cat "$HS/home/.hermes/config.yaml")
@@ -795,6 +798,59 @@ hs_idempotent() {
     [ "$(grep -c supports_vision "$HS/home/.hermes/config.yaml")" = 1 ]
 }
 check "hermes-setup --apply twice changes nothing more" hs_idempotent
+# macOS: cua-driver starts its shared daemon only from /Applications/CuaDriver.app, and Hermes
+# keeps the app under ~/.hermes/tools, so the setup keeps a link to the build Hermes selected
+HS_LINK="$HS/Applications/CuaDriver.app"; mkdir -p "$HS/Applications"
+for v in 9.9.8 9.9.9; do
+  mkdir -p "$HS/home/.hermes/tools/cua-driver-$v-darwin-arm64/CuaDriver.app/Contents/MacOS"
+  printf '#!/bin/sh\n' > "$HS/home/.hermes/tools/cua-driver-$v-darwin-arm64/CuaDriver.app/Contents/MacOS/cua-driver"
+  chmod +x "$HS/home/.hermes/tools/cua-driver-$v-darwin-arm64/CuaDriver.app/Contents/MacOS/cua-driver"
+done
+hs_app() { echo "$HS/home/.hermes/tools/cua-driver-$1-darwin-arm64/CuaDriver.app"; }
+hs_mac() { HERMES_SETUP_OS=Darwin hs_run "$@"; }
+hs_link_reported() {
+  local out; out=$(hs_mac 2>&1)
+  grep -qE 'FAIL +.*/Applications/CuaDriver\.app missing' <<<"$out" && [ ! -e "$HS_LINK" ] && [ ! -L "$HS_LINK" ]
+}
+check "hermes-setup (macOS) reports a missing CuaDriver.app link and does not create it" hs_link_reported
+hs_link_applied() {
+  hs_mac --apply >/dev/null 2>&1
+  [ "$(readlink "$HS_LINK")" = "$(hs_app 9.9.9)" ] && hs_mac 2>&1 | grep -qE 'PASS +.*CuaDriver\.app → current driver app'
+}
+check "hermes-setup --apply links CuaDriver.app to the newest driver app, and then passes" hs_link_applied
+hs_link_follows_selection() {
+  local out sel; sel="$(hs_app 9.9.8)/Contents/MacOS/cua-driver"
+  out=$(FAKE_CUA="$sel" hs_mac 2>&1)
+  grep -qE 'FAIL +.*points at another driver build' <<<"$out" || { echo "stale link not reported: $out"; return 1; }
+  [ "$(readlink "$HS_LINK")" = "$(hs_app 9.9.9)" ] || { echo "report-only moved the link"; return 1; }
+  FAKE_CUA="$sel" hs_mac --apply >/dev/null 2>&1
+  [ "$(readlink "$HS_LINK")" = "$(hs_app 9.9.8)" ]
+}
+check "hermes-setup follows the driver Hermes selected: a stale link fails, --apply repoints it" hs_link_follows_selection
+hs_link_keeps_real_app() {
+  rm -f "$HS_LINK"; mkdir -p "$HS_LINK/Contents"
+  local out; out=$(hs_mac --apply 2>&1)
+  [ -d "$HS_LINK/Contents" ] && [ ! -L "$HS_LINK" ] && grep -qE 'INFO +.*separate copy' <<<"$out"
+}
+check "hermes-setup leaves a real CuaDriver.app in place" hs_link_keeps_real_app
+hs_link_macos_only() {
+  rm -rf "$HS_LINK"
+  HERMES_SETUP_OS=Linux hs_run --apply >/dev/null 2>&1
+  [ ! -e "$HS_LINK" ] && [ ! -L "$HS_LINK" ]
+}
+check "hermes-setup makes no CuaDriver.app link on Linux" hs_link_macos_only
+# A work-only device: setup_work_hermes.py gives vision to the local model, not to glm
+hs_work_vision() {
+  local w="$WORK/hermes-work" out
+  mkdir -p "$w/.hermes" "$w/.config/ai-policy"; : > "$w/.config/ai-policy/device-models.conf"
+  printf 'providers:\n  server1:\n    models:\n      glm-5.3-flash:\n        supports_vision: false\n' > "$w/.hermes/config.yaml"
+  out=$(HS_HOME="$w" hs_run 2>&1)
+  ! grep -q 'supports_vision' <<<"$out" && grep -qE 'INFO +work-only device' <<<"$out" ||
+    { echo "$out"; return 1; }
+  rm -f "$w/.config/ai-policy/device-models.conf"
+  HS_HOME="$w" hs_run 2>&1 | grep -qE "FAIL +add 'supports_vision: true'"
+}
+check "hermes-setup leaves vision to the company installer on a work-only device, and still fails elsewhere" hs_work_vision
 
 echo "== ssh-doctor"
 if command -v ssh-agent >/dev/null; then
