@@ -153,6 +153,18 @@ providers are excluded from this profile's toolsets. Memory/skill write approval
 stay on; board intake and dispatch are enabled with a ten-second tick and bounded
 worker concurrency.
 
+### Computer use on the work Mac
+
+The `computer_use` toolset is on for the root profile and the three roles
+(`setup_work_hermes.py`). After the Desktop app updates Hermes, run `hermes-setup`
+(report only) with the managed launcher first on `PATH`: it checks the driver, the
+`/Applications/CuaDriver.app` link the driver's shared daemon starts from, and the two
+macOS grants. `hermes-setup --apply` repoints the link and changes nothing the company
+installer owns: on a work-only device it leaves vision and providers alone. The roles'
+model reads no images and their runs are unattended, so desktop work belongs in an
+attended session of the root profile. Use, checks and a fix per symptom:
+[hermes-computer-use.md](hermes-computer-use.md).
+
 ### Remote fallback setup and task ownership
 
 `hermes fallback add` is interactive. The installed CLI accepts structured JSON

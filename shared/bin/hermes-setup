@@ -9,7 +9,8 @@
 # Applies: supports_vision on the z1 model (else computer_use screenshots go to
 # an unset auxiliary vision provider instead of the model), memory and skill
 # write approval, the computer_use and kanban toolsets for the CLI/desktop
-# platform, the Kanban database, the cua-driver binary and its ~/.local/bin link,
+# platform, the Kanban database, the cua-driver binary, its ~/.local/bin link and
+# (macOS) the /Applications/CuaDriver.app link the driver's shared daemon starts from,
 # the coding-stack skill link, and a fallback chain (z1, z2) for every profile
 # that has none, so an empty or failing model switches instead of ending the turn. Never applies: the macOS Accessibility and
 # Screen Recording grants (a person must approve them), providers (see
@@ -31,7 +32,8 @@ CONFIG="$HERMES_HOME/config.yaml"
 DOTFILES="${DOTFILES:-$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/../.." && pwd)}"
 VISION_MODEL="glm-5.3-flash"          # z1; checked to read images on 2026-11-17
 TOOLSETS=(computer_use kanban)
-OS=$(uname -s)
+OS="${HERMES_SETUP_OS:-$(uname -s)}"                       # the override is for tests
+CUA_APP_LINK="${HERMES_SETUP_CUA_APP:-/Applications/CuaDriver.app}"
 fails=0
 
 pass() { echo "PASS  $*"; }
@@ -41,6 +43,8 @@ manual() { echo "MANUAL $*"; }
 # hermes prints an "install out of sync" banner on every command; keep it out of parsing
 # (grep -v exits 1 on empty output; pipefail still reports a failing hermes)
 h() { hermes "$@" 2>&1 | { grep -v 'install out of sync' || true; }; }
+# A work-only device: setup_work_hermes.py owns the providers and which model sees images
+work_only() { [ -f "$HOME/.config/ai-policy/device-models.conf" ]; }
 
 if ! command -v hermes >/dev/null 2>&1; then
     if [ "$OS" = Darwin ]; then
@@ -71,6 +75,8 @@ elif grep -qE "^      ${VISION_MODEL//./\\.}: \{\}$" "$CONFIG"; then
     else
         fail "$VISION_MODEL lacks supports_vision: true (screenshots go to aux vision)"
     fi
+elif work_only; then
+    info "work-only device: setup_work_hermes.py decides which model reads screenshots; not checked here"
 elif grep -q "$VISION_MODEL" "$CONFIG"; then
     fail "add 'supports_vision: true' under providers.z1.models.$VISION_MODEL in $CONFIG"
 fi
@@ -114,17 +120,23 @@ else
 fi
 
 # 6. Computer use: the driver, and what the OS needs
-if h computer-use status | grep -q 'Runtime contract ready'; then
+cua_status=$(h computer-use status)
+if grep -q 'Runtime contract ready' <<<"$cua_status"; then
     pass "cua-driver installed"
-elif $APPLY && h computer-use install && h computer-use status | grep -q 'Runtime contract ready'; then
+elif $APPLY && h computer-use install && cua_status=$(h computer-use status) &&
+     grep -q 'Runtime contract ready' <<<"$cua_status"; then
     pass "cua-driver installed now"
 else
     fail "cua-driver missing: hermes computer-use install"
 fi
-# On macOS the TCC grants belong to the copy inside CuaDriver.app; Linux has only the bare binary
-drivers=$(find "$HERMES_HOME/tools" -maxdepth 5 -name cua-driver -type f -perm -u+x 2>/dev/null | sort -V)
-driver=$(grep 'CuaDriver.app/Contents/MacOS/' <<<"$drivers" | tail -1)
-[ -n "$driver" ] || driver=$(tail -1 <<<"$drivers")
+# The driver Hermes selected; else the newest under tools/. On macOS the TCC grants belong
+# to the copy inside CuaDriver.app; Linux has only the bare binary
+driver=$(sed -n 's/^cua-driver: installed at \(.*\/cua-driver\).*/\1/p' <<<"$cua_status" | head -1)
+if [ -z "$driver" ] || [ ! -x "$driver" ]; then
+    drivers=$(find "$HERMES_HOME/tools" -maxdepth 5 -name cua-driver -type f -perm -u+x 2>/dev/null | sort -V)
+    driver=$(grep 'CuaDriver.app/Contents/MacOS/' <<<"$drivers" | tail -1)
+    [ -n "$driver" ] || driver=$(tail -1 <<<"$drivers")
+fi
 if [ -n "$driver" ]; then
     if [ "$(readlink "$HOME/.local/bin/cua-driver" 2>/dev/null)" = "$driver" ]; then
         pass "~/.local/bin/cua-driver → current driver"
@@ -133,6 +145,27 @@ if [ -n "$driver" ]; then
         pass "~/.local/bin/cua-driver linked to $driver"
     else
         info "~/.local/bin/cua-driver not linked to $driver (convenience only)"
+    fi
+fi
+# macOS: cua-driver starts its shared daemon from /Applications/CuaDriver.app and from nowhere
+# else, while Hermes keeps the app under ~/.hermes/tools. Without the link, 'hermes computer-use
+# doctor', 'permissions status' and every session with ordinary approvals fail; only a session
+# with approvals off (which starts its own daemon from the tools copy) works.
+if [ "$OS" = Darwin ] && [[ "$driver" == *.app/Contents/MacOS/cua-driver ]]; then
+    app=${driver%/Contents/MacOS/cua-driver}
+    if [ "$(readlink "$CUA_APP_LINK" 2>/dev/null)" = "$app" ]; then
+        pass "$CUA_APP_LINK → current driver app"
+    elif [ -e "$CUA_APP_LINK" ] && [ ! -L "$CUA_APP_LINK" ]; then
+        info "$CUA_APP_LINK is a separate copy (cua-driver's own installer); left alone. If doctor reports another version than Hermes's, remove it and rerun"
+    elif $APPLY && ln -sfn "$app" "$CUA_APP_LINK" && [ "$(readlink "$CUA_APP_LINK")" = "$app" ]; then
+        pass "$CUA_APP_LINK linked to $app"
+        if pgrep -f 'cua-driver serve$' >/dev/null 2>&1; then
+            info "a shared cua-driver daemon of the previous build is still running; when no session is using it: pkill -f 'cua-driver serve\$'"
+        fi
+    elif [ -L "$CUA_APP_LINK" ]; then
+        fail "$CUA_APP_LINK points at another driver build ($(readlink "$CUA_APP_LINK")), not $app: hermes-setup --apply"
+    else
+        fail "$CUA_APP_LINK missing: computer use works only with approvals off, and doctor cannot answer: hermes-setup --apply"
     fi
 fi
 if [ "$OS" = Darwin ]; then
@@ -144,7 +177,7 @@ if [ "$OS" = Darwin ]; then
     elif grep -q '✅' <<<"$perms"; then
         pass "CuaDriver has Accessibility and Screen Recording"
     else
-        info "CuaDriver permission state unknown (driver not running): hermes computer-use doctor"
+        info "CuaDriver permission state unknown (its daemon did not answer): hermes computer-use doctor"
     fi
 elif [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     # Headless Linux: each profile gets its own Xvnc + Xfce screen
