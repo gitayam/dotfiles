@@ -153,15 +153,40 @@ def latest_stable():
     return {'version':v['tag_name'].removeprefix('v'),'published_at':v['published_at'],'url':v['html_url']}
 
 
-def service_health(state, report, api=None):
+LSOF='/usr/sbin/lsof' if Path('/usr/sbin/lsof').exists() else 'lsof'
+
+
+def listener_executable(api_base, run=subprocess.run):
+    """The program file of the process that listens on the service's port, as the system names it. A removed file
+    keeps its old name there, which is how a service running on an upgraded-away runtime is seen. None when the
+    listener or its program cannot be read: that is 'not known', never 'missing'."""
+    try:
+        port=urllib.parse.urlsplit(api_base).port
+        if not port:return None
+        found=run([LSOF,'-nP','-iTCP:'+str(port),'-sTCP:LISTEN','-Fp'],capture_output=True,text=True,timeout=10).stdout
+        pid=next((line[1:] for line in found.splitlines() if line.startswith('p') and line[1:].isdigit()),None)
+        if not pid:return None
+        proc=Path('/proc')/pid/'exe'
+        if proc.is_symlink():
+            name=os.readlink(proc);gone=name.endswith(' (deleted)')
+            return {'pid':int(pid),'executable':name[:-len(' (deleted)')] if gone else name,'present':not gone}
+        files=run([LSOF,'-a','-p',pid,'-d','txt','-Fn'],capture_output=True,text=True,timeout=10).stdout
+        name=next((line[1:] for line in files.splitlines() if line.startswith('n/')),None)
+        return {'pid':int(pid),'executable':name,'present':Path(name).exists()} if name else None
+    except (OSError,ValueError,subprocess.SubprocessError):return None
+
+
+def service_health(state, report, api=None, runtime=None):
     """Add service evidence without treating recovery counters as stuck workers."""
     reg=json.loads((Path(state)/'paperclip-hermes.json').read_text())
+    served=(runtime or listener_executable)(reg.get('api_base') or '')
     api=api or (lambda path:http_json(reg['api_base'],path))
     health=api('/api/health')
     backup=health.get('databaseBackup') or {}
     report['checks']['service_ready']=health.get('status')=='ok' and (health.get('startupRecovery') or {}).get('phase')=='ready'
     report['checks']['service_version_matches_source']=bool(report['paperclip_version']) and health.get('version')==report['paperclip_version']
     report['checks']['database_backup_healthy']=backup.get('enabled') is True and backup.get('status')=='ok'
+    if served:report['checks']['service_runtime_present']=served.get('present') is True
     report['service']={
         'version':health.get('version'),
         'startup_phase':(health.get('startupRecovery') or {}).get('phase'),
@@ -170,6 +195,9 @@ def service_health(state, report, api=None):
         'native_recovery_counts':{k:v for k,v in (health.get('nativeRecovery') or {}).items()
                                   if isinstance(v,int) and not isinstance(v,bool) and v>=0},
         'recovery_scope':'Instance-wide counters can describe historical or other-company work. Reconcile issue/run records before taking action.',
+        # The file the running service was started from. An upgrade that removes it leaves the service answering
+        # health checks and unable to start any run; a restart with nothing running repairs it.
+        'runtime':{'executable':(served or {}).get('executable'),'present':(served or {}).get('present')},
     }
     report['all_pass']=all(report['checks'].values())
     report['scope']+='; running service version, startup and database backup health; recovery counters are advisory'

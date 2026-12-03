@@ -131,6 +131,35 @@ class Audit(unittest.TestCase):
         self.assertTrue(r['all_pass']);self.assertTrue(r['company_run_queue_idle'])
         self.assertEqual(r['service']['native_recovery_counts'],{'blocked':1,'resuming_session':1})
         self.assertNotIn('PRIVATE',json.dumps(r))
+    def test_a_service_running_on_a_removed_program_fails_while_its_health_endpoint_answers(self):
+        gone=lambda _:{'pid':7,'executable':'/removed/by/an/upgrade/bin/node','present':False}
+        r=service_health(self.root,collect(self.root,self.api),lambda _:self.health(),gone)
+        self.assertTrue(r['checks']['service_ready']);self.assertFalse(r['checks']['service_runtime_present']);self.assertFalse(r['all_pass'])
+        self.assertEqual(r['service']['runtime'],{'executable':'/removed/by/an/upgrade/bin/node','present':False})
+        here=lambda _:{'pid':7,'executable':sys.executable,'present':True}
+        r=service_health(self.root,collect(self.root,self.api),lambda _:self.health(),here)
+        self.assertTrue(r['checks']['service_runtime_present']);self.assertTrue(r['all_pass'])
+        r=service_health(self.root,collect(self.root,self.api),lambda _:self.health(),lambda _:None)
+        self.assertNotIn('service_runtime_present',r['checks'],'an unreadable listener is not known, never missing')
+        self.assertEqual(r['service']['runtime'],{'executable':None,'present':None});self.assertTrue(r['all_pass'])
+    def test_the_listener_program_is_read_from_the_system_and_a_removed_file_keeps_its_name(self):
+        from audit_work_paperclip import listener_executable
+        class Out:
+            def __init__(self,text):self.stdout=text
+        def fake(listing):
+            calls=[]
+            def run(argv,**_):
+                calls.append(argv);return Out('p99999999\nf9\n' if '-sTCP:LISTEN' in argv else listing)
+            return run,calls
+        run,calls=fake('p99999999\nftxt\nn/gone/bin/node\nftxt\nn/usr/lib/dyld\n')
+        self.assertEqual(listener_executable('http://127.0.0.1:3100',run),{'pid':99999999,'executable':'/gone/bin/node','present':False})
+        self.assertIn('-iTCP:3100',calls[0]);self.assertEqual(calls[1][-4:],['99999999','-d','txt','-Fn'])
+        run,_=fake('p99999999\nftxt\nn'+sys.executable+'\n')
+        self.assertTrue(listener_executable('http://127.0.0.1:3100',run)['present'])
+        self.assertIsNone(listener_executable('http://127.0.0.1:3100',lambda *a,**k:Out('')))
+        self.assertIsNone(listener_executable('http://127.0.0.1',run))
+        def broken(*a,**k):raise OSError('no lsof here')
+        self.assertIsNone(listener_executable('http://127.0.0.1:3100',broken))
     def test_service_mismatch_recovery_and_backup_fail_independently(self):
         for field,value,check in [('version','other','service_version_matches_source'),
                                   ('startupRecovery',{'phase':'recovering'},'service_ready'),
