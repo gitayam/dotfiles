@@ -177,9 +177,15 @@ def check_graph(context,issue,finishing=False):
         wait_for_graph_dependency(context,dep)
 
 
+# After its native Done a worker still makes one closing model turn before it exits. That took 3 to 26 seconds on a
+# responsive model server and 64 seconds on a slow one (2026-12-03, every turn of that session took 39 to 79 seconds),
+# and a role's model request may take 120 seconds before it times out. The wait covers one such turn and the exit.
+PREDECESSOR_WAIT_SECONDS=180
+
+
 def wait_for_graph_dependency(context,dep):
     """Native Done precedes CLI exit. Do not start a second writer in that gap."""
-    state=Path(context['state']);deadline=time.monotonic()+20
+    state=Path(context['state']);deadline=time.monotonic()+PREDECESSOR_WAIT_SECONDS
     path=state/'paperclip-leases'/(dep['id']+'.json')
     while True:
         if not path.exists():raise RuntimeErrorSafe('A dependency has no verified worker receipt; reconcile it before continuing.')

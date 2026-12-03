@@ -269,6 +269,25 @@ class Protocol(unittest.TestCase):
         with patch.object(runtime,'api',return_value=native),self.assertRaisesRegex(runtime.RuntimeErrorSafe,'termination receipt'):
             runtime.wait_for_graph_dependency(self.data,dep)
 
+    def test_a_predecessor_that_closes_slowly_is_waited_for_and_one_that_never_closes_is_refused(self):
+        dep={'id':'child','companyId':'company','status':'done','assigneeAgentId':'zf-developer-agent'}
+        lease=Path(self.registry['state'])/'paperclip-leases/child.json'
+        result={'child_reaped':True,'process_group_absent':True,'interrupted':False,
+          'hermes_termination':{'ended_at':123,'children_terminal':True,'cwd':str(self.work)}}
+        runtime.atomic_json(Path(self.registry['state'])/'paperclip-runs/previous/process-result.json',result)
+        native={'status':'succeeded','exitCode':0,'companyId':'company','agentId':'zf-developer-agent','contextSnapshot':{'issueId':'child'}}
+        self.assertGreater(runtime.PREDECESSOR_WAIT_SECONDS,120,'one closing model turn may take the full request timeout')
+        for closes_after,accepted in [(64,True),(runtime.PREDECESSOR_WAIT_SECONDS-1,True),(None,False)]:
+            runtime.atomic_json(lease,{'state':'running','run_id':'previous'});clock=[1000.0]
+            def tick(seconds):
+                clock[0]+=seconds
+                if closes_after is not None and clock[0]-1000.0>=closes_after:runtime.atomic_json(lease,{'state':'exited','run_id':'previous'})
+            with patch.object(runtime.time,'monotonic',side_effect=lambda:clock[0]),patch.object(runtime.time,'sleep',side_effect=tick),patch.object(runtime,'api',return_value=native):
+                if accepted:runtime.wait_for_graph_dependency(self.data,dep)
+                else:
+                    with self.assertRaisesRegex(runtime.RuntimeErrorSafe,'still closing'):runtime.wait_for_graph_dependency(self.data,dep)
+                    self.assertGreaterEqual(clock[0]-1000.0,runtime.PREDECESSOR_WAIT_SECONDS)
+
     def test_delegated_children_cannot_finish_parent_issue(self):
         with patch.dict('os.environ',{'HERMES_DELEGATED_CHILD_CONTEXT':'1'}),self.assertRaisesRegex(runtime.RuntimeErrorSafe,'children'):
             self.call('finish',lambda *x:self.issue)

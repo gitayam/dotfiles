@@ -216,8 +216,9 @@ finished without an operator and its code passed the frozen oracle, but one
 phase had two native runs and its evidence files were under `.agent-work/`,
 the phase contract's default, not at the names the request gave.
 
-The two native runs are the predecessor wait doing its job. The launcher gives
-a predecessor 20 seconds to exit after its native Done. On November 18 that
+The two native runs are the predecessor wait doing its job. Until December 3
+the launcher gave a predecessor 20 seconds to exit after its native Done; it
+now gives 180 (see the end of this paragraph). On November 18 that
 took 3 to 12 seconds over 11 runs. On November 22 it took 5 to 15 seconds in
 14 of 15 runs, a model call being 1.4 times slower, and 26 seconds once, when
 a planner ran two more commands after `finish`. The next phase's first launch
@@ -225,8 +226,14 @@ was then refused with "The prior phase is still closing; no second Hermes
 writer was started", the native run failed with exit 2 and no launch record,
 and Paperclip started it again 35 seconds later without anyone asking. A phase
 with a failed first run of that shape and one succeeded run has had one
-writer. The margin is thin under load: the wait is part of the pinned launcher,
-so widening it is a contract change with its own acceptance.
+writer. The margin was thin under load. On December 3 a planner took 64
+seconds: it ran nothing after `finish`, but its closing model turn took that
+long on a model server where every turn of the session took 39 to 79 seconds.
+The wait is therefore 180 seconds (`PREDECESSOR_WAIT_SECONDS`): one closing
+turn at the role's 120 second request timeout, and the exit. A predecessor
+still closing after that is refused as before and Paperclip starts the phase
+again. The wait is part of the pinned launcher, so changing it is a contract
+change with its own acceptance.
 
 The same battery on Hermes 0.23.5, November 28, on an idle board with nothing
 else of the operator running: 12 native runs, 11 succeeded and one was
