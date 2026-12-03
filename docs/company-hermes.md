@@ -428,7 +428,10 @@ That input survives a refresh and changes the root configuration only, which is
 the one the dispatcher reads on every tick, so no restart is needed. The three
 role profiles deliberately keep `auto_decompose` on whatever it says: the
 Paperclip qualification pins a hash of each role's `config.yaml`, and a role
-configuration that never changes leaves that qualification untouched. Only that file is pinned for
+configuration that never changes leaves that qualification untouched (Hermes
+moving its own `_config_version` counter forward during an update is not a
+change; see "Native profile metadata migrations" in
+[company-paperclip.md](company-paperclip.md)). Only that file is pinned for
 a role: its prompt (`SOUL.md`) and its skills are not hashed, so the role prompt
 and skill text can change on any refresh. The role prompt names the personal
 repositories and the repository map with each checkout's `DIRECTION.md`,

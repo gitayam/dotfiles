@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from audit_work_paperclip import collect,digest,service_health,write_report,board_health,hermes_runtime
+from audit_work_paperclip import collect,digest,config_fingerprint,service_health,write_report,board_health,hermes_runtime
 from setup_work_monitor import monitor_plist,check_owned,MARKER
 
 OLD='a'*40;NEW='b'*40
@@ -36,6 +36,27 @@ class Audit(unittest.TestCase):
     def test_changed_runtime_or_profile_fails_the_drift_check(self):
         (self.root/'bin/work-paperclip').write_text('changed');r=collect(self.root,self.api)
         self.assertFalse(r['all_pass']);self.assertFalse(r['checks']['runtime_sha256'])
+    def enrol(self,text):
+        cfg=self.root/'hermes/profiles/zf-planner/config.yaml';cfg.write_text(text)
+        self.reg['profiles']['zf-planner'].update(zip(('config_sha256','config_core_sha256','config_version'),config_fingerprint(cfg)))
+        (self.root/'paperclip-hermes.json').write_text(json.dumps(self.reg));return cfg
+    def role(self):return collect(self.root,self.api)['checks']['zf-planner_config']
+    def test_a_hermes_migration_that_only_moves_the_counter_forward_is_not_a_changed_role(self):
+        cfg=self.enrol('model:\n  default: m\n_config_version: 54\nagent:\n  max_turns: 24\n');self.assertTrue(self.role())
+        cfg.write_text(cfg.read_text().replace('_config_version: 54','_config_version: 56'))
+        self.assertTrue(self.role(),'the schema counter alone moved the role hash')
+        agent=collect(self.root,self.api)['agents'][0];self.assertEqual(agent['config_version'],{'enrolled':54,'now':56})
+        cfg.write_text(cfg.read_text().replace('max_turns: 24','max_turns: 40'));self.assertFalse(self.role(),'a real change must still fail')
+    def test_a_counter_that_went_back_left_or_doubled_keeps_the_exact_byte_rule(self):
+        text='model:\n  default: m\n_config_version: 54\nagent:\n  max_turns: 24\n'
+        for changed in [text.replace(': 54',': 53'),text.replace('_config_version: 54\n',''),text.replace(': 54',': latest'),
+                        text+'_config_version: 60\n',text.replace('_config_version: 54','  _config_version: 56')]:
+            cfg=self.enrol(text);cfg.write_text(changed);self.assertFalse(self.role(),changed)
+    def test_an_enrolment_from_before_the_counter_fields_stays_exact(self):
+        cfg=self.enrol('_config_version: 54\nmodel: m\n')
+        for key in ('config_core_sha256','config_version'):del self.reg['profiles']['zf-planner'][key]
+        (self.root/'paperclip-hermes.json').write_text(json.dumps(self.reg));self.assertTrue(self.role())
+        cfg.write_text('_config_version: 56\nmodel: m\n');self.assertFalse(self.role())
     def test_foreign_agent_and_invalid_gate_are_visible(self):
         self.agent['companyId']='another';self.agent['runtimeConfig']['heartbeat']['enabled']=True
         r=collect(self.root,self.api);self.assertFalse(r['checks']['zf-planner_binding']);self.assertFalse(r['checks']['zf-planner_timers_off'])

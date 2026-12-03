@@ -79,13 +79,30 @@ permission to restart a service used by another company or gateway session.
 
 ### Native profile metadata migrations
 
-Hermes can add `_config_version` and reformat a profile when it runs a native
-configuration migration. The exact-byte guard correctly refuses the changed
-file even if its model, tool and budget settings stayed identical. Do not
-remove that guard or overwrite an intentionally tuned profile to clear it.
+A Hermes update runs a configuration migration over every profile. The one
+seen most often rewrites a single line, the schema counter `_config_version`
+(54 to 56 in the three role profiles on 2026-12-03, nothing else), and that is
+no change to a role. An enrolment therefore records three things for each
+role's `config.yaml`: the exact hash (`config_sha256`), the hash without the
+top-level counter line (`config_core_sha256`) and the counter
+(`config_version`). The launcher, the audit and a refresh accept the exact
+bytes, or the same bytes with the counter moved **forward**. Everything else
+keeps the exact-byte rule: any other byte, a counter that went back, vanished,
+is not a whole number or appears twice, and every enrolment made before the
+two extra fields existed. A refresh after such a migration keeps the
+fingerprints the role was accepted under, so `qualified` survives it, and the
+audit's agent entries show the counter at enrolment and now.
 
-For this narrow case, preview the metadata-only requalification on the work
-device, then apply it with a new private receipt path:
+That rule says the role's settings are the accepted ones. It does not accept
+the runtime: an update that moved the counter also moved the Hermes revision,
+which `hermes_runtime_accepted` reports until the battery is repeated (see
+"Repeating the acceptance after a runtime update").
+
+A migration that adds the counter for the first time or reformats the file
+still changes the exact bytes and is refused. Do not remove that guard or
+overwrite an intentionally tuned profile to clear it. For that narrow case,
+preview the metadata-only requalification on the work device, then apply it
+with a new private receipt path:
 
 ```sh
 uv run --with PyYAML==6.0.3 --no-project python scripts/requalify_work_profile_metadata.py
