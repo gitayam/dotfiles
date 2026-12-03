@@ -57,7 +57,8 @@ and cancellation acceptance was repeated on that revision on November 22. The
 Desktop app installed 0.23.4 on November 25, which stood unaccepted for three
 days; on November 28 the operator updated to 0.23.5 with the board idle and
 repeated the acceptance on it the same hour, and the receipt names that
-revision. Read the installed version from the audit's `hermes` entry, not from
+revision. The Desktop app installed 0.23.6 on December 3; the acceptance run
+that day did not pass and the Paperclip path has been unqualified since. Read the installed version from the audit's `hermes` entry, not from
 this paragraph; see "Repeating the acceptance after a runtime update". Paperclip 2026.1117.0 is newer than the accepted 2026.1106.0 runtime.
 Its [release notes](https://github.com/paperclipai/paperclip/releases/tag/v2026.1117.0)
 change child workspace and rollback contracts. Keep the qualified runtime until
@@ -244,6 +245,45 @@ installed skill copies were byte-equal to their backups, the gateway booted
 with the board's limits, and a developer card and a reviewer card completed.
 What this does not show: the path under load, which is where the one refused
 launch of November 22 came from.
+
+December 3, Hermes 0.23.6 (installed by the Desktop app that afternoon): **not
+accepted**. The contract changed in the same pass (the launcher's role check
+and its predecessor wait), so the registry was left unqualified on purpose and
+the two steps of the first battery apply: the pilots turn general intake on,
+the graph through normal intake comes after. Three pilot coding graphs were
+recorded and none was counted:
+
+1. Never started. The Paperclip service was running on a Node build that an
+   upgrade had removed thirty hours earlier; the one run failed at spawn. The
+   service was restarted with no run live in either company. See "Faults that
+   look healthy" in [company-hermes.md](company-hermes.md).
+2. Finished without an operator and passed the frozen oracle, with two native
+   runs for the develop phase: the planner took 64 seconds to exit after its
+   Done and the 20 second wait refused the first launch.
+3. With the 180 second wait installed: one run a phase, planner closes of 53
+   and 57 seconds, the oracle passed, and every check of the unchanged helper
+   passed but the last. The four evidence files were under `.agent-work/`,
+   not at the names the request gave: the planner wrote
+   `.agent-work/plan.md` and reported that the request "named no requested
+   plan path", although it says "write only plan.md". The second graph did the
+   same, as did the first graph of November 22; the two of November 28 used
+   the requested names.
+
+The planner's model calls carried about 65 thousand input tokens each and took
+40 to 80 seconds that day; the developer's and the reviewer's, with small
+prompts, took 2 to 6 seconds on the same server at the same time, and on
+November 28 planner calls of the same size took under ten seconds. Other users
+of the model server were not measured. The Mac was not quiet either: other
+sessions ran throughout.
+
+Open before the next attempt: whether a file the request names for a phase is
+the requested path (a sentence in the plan contract of
+`work_paperclip_graph.py`, a pinned file) or whether `.agent-work/` evidence is
+acceptable (a change to the helper, which would then no longer be the unchanged
+one). The analysis graph, the cancellation fixture, the graph through normal
+intake and the repeat were not run. Kanban dispatch does not depend on any of
+this: a developer card and a reviewer card completed on 0.23.6 in 30 and 76
+seconds.
 
 `update_all` (the app upgrade command in `shared/zsh/.zsh_apps`) does not
 update the stack. Since November 28 it ends with `stack_update_notice`, which

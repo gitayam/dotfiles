@@ -57,7 +57,7 @@ ones a script can.
 | What you see | Cause | Fix |
 |---|---|---|
 | `doctor`: `cua-driver mcp produced no response for 'initialize'`, mentioning `/Applications/CuaDriver.app`; `permissions status` shows `•` and exits 1; `cua-driver permissions status --json` says the app "isn't installed in Applications" | The driver starts its shared daemon from `/Applications/CuaDriver.app` and nowhere else. Hermes keeps the app under `~/.hermes/tools/cua-driver-<version>-…/` and makes no link | `hermes-setup --apply` links `/Applications/CuaDriver.app` to the app Hermes selected. By hand: `ln -sfn <that app> /Applications/CuaDriver.app` |
-| The same, after a Hermes update | The update installed a newer driver; the link still names the old build | `hermes-setup` fails with "points at another driver build"; `--apply` repoints it. Stop a shared daemon of the old build when no session uses it: `pkill -f 'cua-driver serve$'` |
+| The same, after a Hermes update | The update installed a newer driver; the link still names the old build | On a work Mac with the repair job installed (`scripts/setup_work_heal.py`, see [company-hermes.md](company-hermes.md)) the link is repointed within ten minutes. Otherwise `hermes-setup` fails with "points at another driver build"; `--apply` repoints it. Stop a shared daemon of the old build when no session uses it: `pkill -f 'cua-driver serve$'` |
 | `permissions status` shows ❌ | macOS has not granted the driver | `hermes computer-use permissions grant`, switch **CuaDriver** on under Accessibility and under Screen & System Audio Recording, then restart a driver that started before the grant |
 | System Settings shows CuaDriver on, the status still says ❌ | A grant written for an older signing identity | `tccutil reset Accessibility com.trycua.driver; tccutil reset ScreenCapture com.trycua.driver`, then grant again |
 | `cua-driver: not installed`, while `hermes pm doctor` lists it | Two `hermes` on `PATH`: an old Homebrew formula ahead of the managed install | `which -a hermes`. Use the managed one (`~/.local/bin/hermes`), or remove the formula |
@@ -97,6 +97,10 @@ computer use for sixteen days, so nothing failed where a person would see it.
 
 `hermes-setup` now checks the link, follows the driver Hermes selected rather than the
 newest folder, and leaves a real app in `/Applications` alone.
+
+The same evening the link was pointed at the old build on purpose: the repair job's
+script named the fault without changing it in report mode, repointed it with `--apply`,
+and `doctor` answered `ok` again.
 
 ## Claude Code on the same Mac: is there an equivalent fault?
 
