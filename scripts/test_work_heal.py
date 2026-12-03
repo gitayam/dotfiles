@@ -79,6 +79,9 @@ class Heal(unittest.TestCase):
         self.assertEqual(os.readlink(self.link),str(self.app));self.assertIn('repaired',self.fault(r,'driver_app_link')['result'])
         self.link.unlink();(self.link/'Contents').mkdir(parents=True);r=self.go(True,now=99999.0)
         self.assertTrue((self.link/'Contents').is_dir());self.assertFalse(self.link.is_symlink());self.assertIn('left alone',self.fault(r,'driver_app_link')['detail'])
+    def test_off_macos_a_removed_runtime_is_reported_and_left_for_a_person(self):
+        r=self.go(True,platform='linux');f=self.fault(r,'service_runtime_removed')
+        self.assertEqual(self.restarts(),[]);self.assertIn('by hand',f['result']);self.assertFalse(r['healthy'])
     def test_no_link_is_made_off_macos_or_when_hermes_names_no_app(self):
         self.served=[HERE,HERE];self.go(True,platform='linux');self.assertFalse(self.link.is_symlink())
         (self.app/'Contents/MacOS/cua-driver').unlink();r=self.go(True)

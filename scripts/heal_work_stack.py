@@ -45,14 +45,14 @@ def cooling(previous,name,now):
     return isinstance(last,(int,float)) and now-last<COOLDOWN_SECONDS
 
 
-def heal_service(reg,apply,previous,now,api,runtime,run,wait=time.sleep,domain=None):
+def heal_service(reg,apply,previous,now,api,runtime,run,wait=time.sleep,domain=None,platform=sys.platform):
     name='service_runtime_removed';served=runtime(reg['api_base'])
     if not served:return {'fault':name,'found':None,'detail':'the listener or its program file could not be read'}
     if served.get('present'):return {'fault':name,'found':False,'detail':served.get('executable')}
     finding={'fault':name,'found':True,'detail':served.get('executable'),'action':'none'}
     running=live_runs(api)
     if running:return {**finding,'result':f'waiting: {running} run(s) live on the instance; a restart would interrupt them'}
-    if sys.platform!='darwin':return {**finding,'result':'restart the service by hand: only the macOS launchd job is repaired here'}
+    if platform!='darwin':return {**finding,'result':'restart the service by hand: only the macOS launchd job is repaired here'}
     if not apply:return {**finding,'result':'would restart '+PAPERCLIP_LABEL+' (nothing is running)'}
     if cooling(previous,name,now):return {**finding,'result':'a restart was tried less than %d minutes ago; left for a person'%(COOLDOWN_SECONDS//60)}
     target=(domain or 'gui/'+str(os.getuid()))+'/'+PAPERCLIP_LABEL
@@ -113,7 +113,7 @@ def heal(state,apply,now=None,api=None,runtime=listener_executable,run=subproces
     try:previous=json.loads(report_file.read_text())
     except (OSError,ValueError):previous={}
     faults=[]
-    for check in (lambda:heal_service(reg,apply,previous,now,api,runtime,run,wait),
+    for check in (lambda:heal_service(reg,apply,previous,now,api,runtime,run,wait,None,platform),
                   lambda:heal_driver_link(reg,apply,previous,now,run,link,platform)):
         try:faults.append(check())
         except Exception as error:   # one unreadable check must not hide the other
