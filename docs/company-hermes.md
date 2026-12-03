@@ -244,6 +244,18 @@ a model benchmark.
   percentile of 11 or 12, against limits of 16 (24 for a planner whose explicit
   value was kept). Write a contract for about 7 to 11 steps. A card that needs
   more than the limit cannot finish however often it is retried.
+- **The number the card states.** Where a card tells its worker a budget ("You
+  have 24 model steps at most"), the report sets that number against the limit
+  of the role that ran it and counts the runs where it was equal, below and
+  above. On one board a wave of five planner cards said 40, the builder's
+  limit, to a role allowed 24: two of the five stopped at 24, one with five
+  of its seven sections written and one with its file complete and no step
+  left to close the card, against one of 109 planner runs told the right
+  number. Five runs are too few for a rate; the cause is in the text. Read each role's limit
+  from the report ("limit 24") when writing a contract, not from memory or
+  from another role's contract. A number below the limit is counted and not
+  flagged. The limit compared is the profile's today, so give the report a
+  window that starts after the last change of limits.
 - **Waiting.** With two workers in total and one per profile, a card with no
   parent waited a median of 6 minutes and a 90th percentile of 23; a run took a
   median of 2.5 minutes. Spread a wave across the profiles. After the limits
@@ -362,8 +374,9 @@ worker stayed inside its contract; it does not accept what the worker wrote.
 `scripts/report_work_blocks.py` says why each open card is open, read-only and
 with ids and counts only: it waits for a person (and whether a person has
 commented since the block, because a comment does not release a card), it ran out
-of steps, it failed another way, or it waits behind another card, whose root is
-named. It also splits waiting time by what else was running: a card of the same
+of steps (with the number of steps the card states beside the role's limit,
+when the card states one), it failed another way, or it waits behind another
+card, whose root is named. It also splits waiting time by what else was running: a card of the same
 role, the total limit, or nothing. On one board that read 68% and 27% before the
 limits were raised.
 

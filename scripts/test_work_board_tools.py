@@ -263,6 +263,47 @@ class BoardReport(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no database found", out.getvalue())
 
+    def with_bodies(self, bodies: dict) -> dict:
+        path = os.path.join(self.home, "kanban", "boards", "work", "kanban.db")
+        db = sqlite3.connect(path)
+        db.execute("alter table tasks add column body text")
+        db.executemany("update tasks set body = ? where id = ?", [(body, task) for task, body in bodies.items()])
+        db.commit(); db.close()
+        board = report.open_ro(path)
+        summary = report.summarise(report.load(board), self.facts)
+        board.close()
+        return summary
+
+    def test_a_step_budget_written_in_the_card_is_compared_with_the_limit_of_the_role_that_ran_it(self):
+        summary = self.with_bodies({
+            "t_aaaa0001": "You have 16 model steps at most; this needs about 9.",      # builder, limit 16: equal, one run
+            "t_aaaa0002": "- you have 12 steps at most",                                # builder: below, two runs
+            "t_aaaa0003": "You have 99 tool calls at most. a body that must never be printed",   # tool calls are not steps
+            "t_aaaa0005": "You have 40 model steps at most; this needs about 14.",      # checker, limit 24: above, and it ran out
+        })
+        told = summary["stated_step_budget"]
+        self.assertEqual({key: told[key] for key in ("equal", "below", "above", "none", "limit_not_read")},
+                         {"equal": 1, "below": 2, "above": 1, "none": 2, "limit_not_read": 0})
+        self.assertEqual(told["differing"], [
+            dict(side="above", profile="checker", told=40, limit=24, runs=1, out_of_steps=1),
+            dict(side="below", profile="builder", told=12, limit=16, runs=2, out_of_steps=0)])
+        notes = [note for note in summary["look_at"] if "more steps than its role allows" in note]
+        self.assertEqual(len(notes), 1)                                 # a number below the limit is not a thing to look at
+        self.assertIn("1 runs had a card that told the worker more steps than its role allows (checker told 40, limit 24: 1 runs, 1 out of steps)", notes[0])
+        text = report.as_text("work", summary)
+        self.assertIn("equal on 1 runs, below on 2 (builder told 12, limit 16: 2 runs), above on 1 (checker told 40, limit 24: 1 runs, 1 out of steps), none written on 2.", text)
+        self.assertNotIn("must never be printed", text + json.dumps(summary))
+        self.assertNotIn("needs about", text + json.dumps(summary))
+
+    def test_a_board_with_no_body_column_or_no_stated_budget_prints_no_line_about_one(self):
+        self.assertEqual(self.summary["stated_step_budget"]["none"], 6)
+        self.assertEqual(self.summary["stated_step_budget"]["differing"], [])
+        self.assertNotIn("Step budget written in the card", report.as_text("work", self.summary))
+        self.assertFalse([note for note in self.summary["look_at"] if "more steps than its role allows" in note])
+        self.assertIsNone(report.stated_steps(None))
+        self.assertIsNone(report.stated_steps("stop when you have 3 steps left"))
+        self.assertEqual(report.stated_steps("WHERE\nYou have 24 model steps at most: about 8 to read."), 24)
+
     def test_small_groups_are_not_compared(self):
         summary = dict(self.summary, by_card_author=[dict(key="a", runs=9, completed=1, other={}), dict(key="b", runs=40, completed=40, other={})])
         self.assertFalse([note for note in report.look_at(summary) if note.startswith("Cards written by")])

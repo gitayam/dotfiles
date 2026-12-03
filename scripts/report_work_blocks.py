@@ -12,7 +12,10 @@ comment or block reason. Each card that is not done or archived gets one class:
   waits_for_a_person   blocked, with no failed run behind it; `answered` counts the
                        comments written since the block by an author that is not a worker
                        (a comment does not release a card, so answered ones are listed apart)
-  out_of_steps         blocked after a run ended at its step budget
+  out_of_steps         blocked after a run ended at its step budget; where the card's text
+                       tells the worker a number of steps, that number and the role's limit
+                       are printed, since a card that states more than the role allows sends
+                       its worker to plan for steps it does not have
   failed               blocked after another kind of give-up, timeout or crash
   behind               waiting with an open parent; the root blockers are named
   ready, running, triage, todo, other
@@ -31,7 +34,7 @@ import statistics
 import sys
 import time
 
-from report_work_board import columns, open_ro, percentile, tables
+from report_work_board import columns, open_ro, percentile, profile_facts, stated_steps, tables
 
 CLOSED = {"done", "archived"}
 SYSTEM_AUTHORS = {"auto-decomposer", "specifier", "intake", "dispatcher", "system", "worker"}
@@ -51,8 +54,10 @@ def load(db) -> dict:
     task_cols = columns(db, "tasks")
     title = "title" if "title" in task_cols else "''"
     assignee = "assignee" if "assignee" in task_cols else "null"
-    tasks = {row[0]: dict(id=row[0], status=row[1], created_by=row[2] or "(none)", created_at=row[3] or 0, title=row[4] or "", assignee=row[5])
-             for row in db.execute(f"select id, status, created_by, created_at, {title}, {assignee} from tasks")}
+    body = "body" if "body" in task_cols else "null"
+    tasks = {row[0]: dict(id=row[0], status=row[1], created_by=row[2] or "(none)", created_at=row[3] or 0, title=row[4] or "", assignee=row[5],
+                          stated_steps=stated_steps(row[6]))
+             for row in db.execute(f"select id, status, created_by, created_at, {title}, {assignee}, {body} from tasks")}
     parents = collections.defaultdict(list)
     if "task_links" in tables(db):
         for parent, child in db.execute("select parent_id, child_id from task_links"):
@@ -97,6 +102,9 @@ def classify(task: dict, data: dict, workers: set[str], now: float) -> dict:
         last_error = str(failures[-1][1].get("error") or "") if failures else ""
         if failures and "budget exhausted" in last_error.lower():
             entry["class"] = "out_of_steps"
+            limit = (data.get("step_limits") or {}).get(task["assignee"])
+            if task.get("stated_steps") is not None and limit:
+                entry["told_steps"], entry["step_limit"] = task["stated_steps"], limit
         elif failures:
             entry["class"] = "failed"
         else:
@@ -150,12 +158,16 @@ def summarise(data: dict, now: float) -> dict:
     counts = collections.Counter(card["class"] for card in cards)
     answered = [card["id"] for card in cards if card.get("answered")]
     out_by = collections.Counter(card["created_by"] for card in cards if card["class"] == "out_of_steps")
+    told_more = [card for card in cards if card.get("told_steps", 0) > card.get("step_limit", 0)]
     roots = sorted({root for card in cards for root in card.get("behind", [])})
     look = []
     if answered:
         look.append(f"{len(answered)} blocked cards have a person's comment since they were blocked and are still blocked: a comment does not release a card. Unblock or complete them with the answer recorded.")
     if out_by:
         look.append(f"{sum(out_by.values())} cards ran out of steps (written by: {', '.join(f'{k} {v}' for k, v in out_by.most_common())}). A retry needs the same steps: shorten or split the card, or raise the role's limit.")
+    if told_more:
+        look.append(f"{len(told_more)} of the cards that ran out of steps told the worker more steps than its role allows "
+                    f"({', '.join(sorted({str(card['told_steps']) + ' against ' + str(card['step_limit']) for card in told_more}))}). Correct the number in the contract before any retry.")
     if counts.get("behind"):
         look.append(f"{counts['behind']} cards wait behind {len(roots)} open cards. Release the roots, not the chain.")
     return dict(open_cards=len(cards), by_class=dict(counts), answered_but_still_blocked=answered,
@@ -170,6 +182,8 @@ def as_text(board: str, s: dict, titles: dict | None) -> str:
             extra = f" | comments by a person since: {card.get('answered', 0)}"
         if card.get("behind"):
             extra = f" | behind {', '.join(card['behind'])}"
+        if card.get("told_steps") is not None:
+            extra = f" | the card says {card['told_steps']} steps, the role allows {card['step_limit']}"
         name = f" | {titles[card['id']][:70]}" if titles else ""
         out.append(f"  {card['id']} {card['class']:<19} {card['hours']:>7} h | by {card['created_by']} -> {card['assignee'] or '-'}{extra}{name}")
     w = s["waiting"]
@@ -193,6 +207,7 @@ def main(argv: list[str] | None = None, now: float | None = None) -> int:
     root = os.path.join(args.hermes_home, "kanban", "boards")
     names = args.board or (sorted(os.listdir(root)) if os.path.isdir(root) else [])
     result, missing, titles = {}, [], {}
+    limits = {name: fact["step_cap"] for name, fact in profile_facts(args.hermes_home).items()}
     for name in names:
         path = os.path.join(root, name, "kanban.db")
         if not os.path.exists(path):
@@ -203,6 +218,7 @@ def main(argv: list[str] | None = None, now: float | None = None) -> int:
             data = load(db)
         finally:
             db.close()
+        data["step_limits"] = limits
         result[name] = summarise(data, now)
         titles[name] = {task["id"]: task["title"] for task in data["tasks"].values()}
     if args.json:
