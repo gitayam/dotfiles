@@ -49,8 +49,13 @@ about an upgrade; a version in a note or a guide is a dated claim. The Hermes
 Desktop app's update replaces the runtime and restarts the gateway, so start
 one only with no card running. Installed is not accepted: `accepted_revision`
 is what the qualification receipt names, and `null` means it names none.
-If native Hermes adds `_config_version` and reformats qualified YAML, preserve
-the exact-byte guard. The explicit `requalify_work_profile_metadata.py` helper
+A Hermes update's migration moves `_config_version` in every profile. A role
+keeps its enrolment when that counter alone moved forward: the launcher, the
+audit and a refresh read it alike, and the audit's agent entry shows the counter
+at enrolment and now. That accepts the role's settings, not the runtime, whose
+acceptance still has to be repeated. If native Hermes adds the counter for the
+first time or reformats qualified YAML, the exact-byte guard refuses the file:
+preserve that guard. The explicit `requalify_work_profile_metadata.py` helper
 can preview a narrowly scoped repair: removing only that metadata in memory and
 rendering with the installer must reproduce the accepted bytes exactly. Apply
 only with an idle enrolled Paperclip team and a new private receipt. Behavioral,
@@ -76,6 +81,25 @@ Choose the lightest useful workflow:
 - Orca for an independent bounded read-only lane. Its current company adapter
   does not edit or provide a Paperclip handoff. Check actual results.
 - AnyJev for advisory decisions; its score grants no execution/publication power.
+- Hermes computer use for work that exists only in a desktop app's window:
+  reading it, clicking, typing. Use it from an attended session of the root
+  profile (`hermes -t computer_use chat`, or a chat in the app), never as the
+  way to do what a file, a command or the `browser` toolset can do. A board
+  worker runs unattended: it may capture, but a click or keystroke is refused
+  when nobody can approve it, and a role whose model reads no images sees only
+  the accessibility tree. With approvals off the driver acts without asking:
+  say so before starting, and keep signed-in windows you do not need closed.
+
+When computer use fails, check before retrying, with the managed launcher
+(`~/.local/bin/hermes`; another `hermes` on `PATH` has answered "not
+installed" for a driver that was there): `hermes computer-use status`, then
+`permissions status`, then `doctor`. `doctor` with no answer, or a status that
+cannot say whether the two macOS grants exist, means the driver app is missing
+from `/Applications`: run dotfiles `hermes-setup` (report only) and then
+`hermes-setup --apply`, which links it; run it again after a Hermes update
+brings a new driver. A ❌ grant is the owner's to give in System Settings
+(`hermes computer-use permissions grant`); do not click a permission dialog
+yourself. Each symptom and its fix: dotfiles `docs/hermes-computer-use.md`.
 
 For a direct Kanban card, write the contract first: one input file that holds
 everything the worker needs, the one file it writes, the commands it may run,
