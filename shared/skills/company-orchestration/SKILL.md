@@ -79,7 +79,14 @@ Choose the lightest useful workflow:
 
 For a direct Kanban card, write the contract first: one input file that holds
 everything the worker needs, the one file it writes, the commands it may run,
-what is prohibited and a stop condition, sized for about 7 to 11 steps. Tell it
+what is prohibited and a stop condition, sized for about 7 to 11 steps. If the
+contract tells the worker how many steps it has, write the limit of the role
+that will run it, read from `report_work_board.py` ("limit 24" beside each
+profile) and never from memory or from another role's contract: a worker plans
+its reading for the number it is told and stops at the real one. On the measured
+board two of five planner cards told a builder's 40 against a limit of 24 ran
+out at 24 with their file unfinished; `report_work_board.py` and
+`report_work_blocks.py` print the stated number beside the limit. Tell it
 to write "not in the input" where the input is silent, and to complete and say
 what stopped it rather than block. Create the card with `--body-file`, the model
 and provider, `--max-runtime`, an idempotency key and, for a chain, `--parent`:

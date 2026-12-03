@@ -105,6 +105,31 @@ class OpenCards(unittest.TestCase):
         self.assertEqual(self.cards["t_steps001"]["hours"], round((NOW - 61_000) / 3600, 1))
         self.assertEqual(self.cards["t_ready001"]["hours"], round((NOW - 30_000) / 3600, 1))   # no block: from creation
 
+    def test_a_card_out_of_steps_shows_the_number_it_was_told_beside_the_role_s_limit(self):
+        path = os.path.join(self.home, "kanban", "boards", "work", "kanban.db")
+        db = sqlite3.connect(path)
+        db.execute("update tasks set body = 'You have 40 model steps at most; this needs about 14. a body that must never be printed' where id = 't_steps001'")
+        db.commit(); db.close()
+        self.assertNotIn("told_steps", self.cards["t_steps001"])                 # the body in setUp states no number
+        ro = blocks.open_ro(path)
+        data = blocks.load(ro); ro.close()
+        self.assertNotIn("told_steps", {c["id"]: c for c in blocks.summarise(dict(data), NOW)["cards"]}["t_steps001"])   # no limit read: nothing to set it against
+        summary = blocks.summarise(dict(data, step_limits={"checker": 24}), NOW)
+        card = {c["id"]: c for c in summary["cards"]}["t_steps001"]
+        self.assertEqual((card["told_steps"], card["step_limit"]), (40, 24))
+        self.assertIn("1 of the cards that ran out of steps told the worker more steps than its role allows (40 against 24)", " ".join(summary["look_at"]))
+        equal = blocks.summarise(dict(data, step_limits={"checker": 40}), NOW)
+        self.assertEqual({c["id"]: c for c in equal["cards"]}["t_steps001"]["step_limit"], 40)
+        self.assertNotIn("more steps than its role allows", " ".join(equal["look_at"]))
+        os.makedirs(os.path.join(self.home, "profiles", "checker"))
+        with open(os.path.join(self.home, "profiles", "checker", "config.yaml"), "w") as handle:
+            handle.write("agent:\n  max_turns: 24\n")
+        code, text = self.run_tool()
+        self.assertEqual(code, 0)
+        self.assertIn("t_steps001 out_of_steps", text)
+        self.assertIn("| the card says 40 steps, the role allows 24", text)
+        self.assertNotIn("must never be printed", text)
+
     def test_waiting_is_split_by_what_else_was_running(self):
         waiting = self.summary["waiting"]
         self.assertEqual(waiting["runs_measured"], 1)                    # the other runs have no ready event before their start
