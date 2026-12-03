@@ -19,6 +19,28 @@ def digest(path):
     except OSError:return None
 
 
+CONFIG_VERSION=re.compile(rb'(?m)^_config_version:[ \t]*(\d+)[ \t]*\r?\n?')
+
+
+def config_fingerprint(path):
+    """A role config's exact hash, its hash without Hermes's schema counter, and the counter (None unless there is
+    exactly one top-level `_config_version: <whole number>` line)."""
+    data=Path(path).read_bytes();found=CONFIG_VERSION.findall(data)
+    return (hashlib.sha256(data).hexdigest(),hashlib.sha256(CONFIG_VERSION.sub(b'',data)).hexdigest(),
+            int(found[0]) if len(found)==1 else None)
+
+
+def config_unchanged(path,enrolled):
+    """The enrolled bytes exactly, or the same bytes after Hermes's own migration moved its schema counter forward.
+    A Hermes update rewrites `_config_version` in every profile; that alone is no change to the role. Any other
+    byte, a counter that went back, or an enrolment without the two extra fields keeps the exact-byte rule."""
+    exact,core,version=config_fingerprint(path)
+    if exact==enrolled.get('config_sha256'):return True
+    was=enrolled.get('config_version')
+    return (bool(enrolled.get('config_core_sha256')) and core==enrolled['config_core_sha256']
+            and type(was) is int and type(version) is int and version>was)
+
+
 def http_json(base,path):
     parsed=urllib.parse.urlsplit(base)
     if parsed.scheme!='http' or parsed.hostname not in {'localhost','127.0.0.1','::1'} or parsed.username or parsed.password:
@@ -100,7 +122,9 @@ def collect(state,api=None):
             checks['hermes_runtime_accepted']=valid and named['revision']==runtime.get('revision')
     agents=[]
     for role,p in reg['profiles'].items():
-        checks[role+'_config']=digest(Path(reg['hermes_home'])/'profiles'/role/'config.yaml')==p['config_sha256']
+        config=Path(reg['hermes_home'])/'profiles'/role/'config.yaml'
+        try:checks[role+'_config']=config_unchanged(config,p);counter=config_fingerprint(config)[2]
+        except OSError:checks[role+'_config']=False;counter=None
         checks[role+'_context']=p.get('context',0)>=65536
         a=api('/api/agents/'+p['agent_id']);cfg=a.get('adapterConfig') or {};heartbeat=(a.get('runtimeConfig') or {}).get('heartbeat') or {}
         checks[role+'_binding']=a.get('companyId')==reg['company_id'] and a.get('adapterType')=='hermes_local' and cfg.get('hermesCommand')==str(state/'bin/hermes-paperclip')
@@ -110,7 +134,9 @@ def collect(state,api=None):
         # What a Paperclip run of this role may take, beside what its profile allows: setup keeps a lower adapter limit.
         limit=cfg.get('maxTurnsPerRun')
         agents.append({'profile':role,'status':a.get('status'),'provider':p.get('provider'),'model':p.get('model'),'max_turns':p.get('max_turns'),
-                       'run_turn_limit':limit if type(limit) is int else None})
+                       'run_turn_limit':limit if type(limit) is int else None,
+                       # Hermes's schema counter at enrolment and now: a difference with a passing check is a migration, not drift.
+                       'config_version':{'enrolled':p.get('config_version'),'now':counter}})
     live=api('/api/companies/'+reg['company_id']+'/live-runs');live=live.get('items',live) if isinstance(live,dict) else live
     active=[{'id':r['id'],'status':r['status']} for r in live if r['status'] in {'running','queued','scheduled_retry'}]
     package=paths['native_stage_sha256'].parent.parent.parent/'package.json'
