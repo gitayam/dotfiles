@@ -248,9 +248,10 @@ a model benchmark.
   have 24 model steps at most"), the report sets that number against the limit
   of the role that ran it and counts the runs where it was equal, below and
   above. On one board a wave of five planner cards said 40, the builder's
-  limit, to a role allowed 24: two of the five stopped at 24 with their file
-  unfinished, against one of 109 planner runs told the right number. Five runs
-  are too few for a rate; the cause is in the text. Read each role's limit
+  limit, to a role allowed 24: two of the five stopped at 24, one with five
+  of its seven sections written and one with its file complete and no step
+  left to close the card, against one of 109 planner runs told the right
+  number. Five runs are too few for a rate; the cause is in the text. Read each role's limit
   from the report ("limit 24") when writing a contract, not from memory or
   from another role's contract. A number below the limit is counted and not
   flagged. The limit compared is the profile's today, so give the report a

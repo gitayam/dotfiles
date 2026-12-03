@@ -85,7 +85,8 @@ that will run it, read from `report_work_board.py` ("limit 24" beside each
 profile) and never from memory or from another role's contract: a worker plans
 its reading for the number it is told and stops at the real one. On the measured
 board two of five planner cards told a builder's 40 against a limit of 24 ran
-out at 24 with their file unfinished; `report_work_board.py` and
+out at 24, one mid-file and one with no step left to close the card;
+`report_work_board.py` and
 `report_work_blocks.py` print the stated number beside the limit. Tell it
 to write "not in the input" where the input is silent, and to complete and say
 what stopped it rather than block. Create the card with `--body-file`, the model
