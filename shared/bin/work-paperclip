@@ -358,6 +358,35 @@ def relay_output(pipe,target,directory,workspace,capture_session=False):
     pipe.close()
 
 
+# Paperclip finalizes a run that has printed nothing for five minutes once its
+# task is resolved, and stops its process. A Hermes worker in `chat -q` prints
+# only at its end, so a long run was silent from its start and could be stopped
+# in its closing call. One line a minute keeps the run's last output recent.
+# The adapter's own timeout still ends a worker that hangs.
+LIVENESS_SECONDS=60
+
+
+def liveness_line(elapsed,now=None):
+    """One line for the server's silence scan. It starts with a timestamp, which the
+    adapter files as ordinary output, and holds no word its result parser reads."""
+    return (time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(now))+' work-paperclip: worker running, '+str(int(elapsed))+' s\n').encode()
+
+
+def wait_for_worker(child,interrupted,target,clock=time.monotonic):
+    """Wait until the worker exits; True when an interrupt arrived first. While it
+    runs, write one line every LIVENESS_SECONDS to `target`."""
+    started=last=clock()
+    while child.poll() is None:
+        if interrupted.wait(0.1):return True
+        now=clock()
+        if now-last>=LIVENESS_SECONDS:
+            last=now
+            # One write for the whole line: the relay threads write to the same stream.
+            try:target.buffer.write(liveness_line(now-started));target.buffer.flush()
+            except (OSError,ValueError):pass
+    return False
+
+
 def reconcile_transition(registry,old,context):
     directory=Path(registry['state'])/'paperclip-runs'/old['run_id']
     result=json.loads((directory/'process-result.json').read_text())
@@ -549,10 +578,7 @@ single phase disposition. Do not migrate other tasks or adopt recommendations.
         for pipe,target,capture in [(child.stdout,sys.stdout,False),(child.stderr,sys.stderr,True)]:
             reader=threading.Thread(target=relay_output,args=(pipe,target,directory,context['workspace'],capture),daemon=True)
             reader.start();readers.append(reader)
-        while child.poll() is None:
-            if interrupted.wait(0.1):
-                stop_process_group(child)
-                break
+        if wait_for_worker(child,interrupted,sys.stderr):stop_process_group(child)
         atomic_json(directory/'process-result.json',{'exit':child.returncode,'interrupted':interrupted.is_set(),
                     'child_reaped':child.returncode is not None})
         return child.returncode if not interrupted.is_set() else 130
