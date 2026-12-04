@@ -146,8 +146,12 @@ version under `~/.paperclip/cli/installs/` and points `current` at one.
    that one constant to the hash of the file in the published package
    (`npm pack @paperclipai/server@X`, checked against the registry's
    `dist.shasum`), keep the unchanged helper beside it, and say so in the
-   receipt. The source review of November 18 was of 2026.1106.0 and is not
-   carried to a later version.
+   receipt. The installer holds the same kind of constant: add the accepted
+   file's hash to `ACCEPTED_STAGE_SHA256` in `setup_work_paperclip.py`, or
+   every later refresh reports the registry as unqualified (found on December
+   4 from the first dry run after the battery, before anything was applied).
+   The source review of November 18 was of 2026.1106.0 and is not carried to
+   a later version.
 6. **Rollback.** `paperclipai update --rollback` points `current` at the
    previous payload and does not reverse migrations. With the service
    stopped, restore the backup of step 3 or put the copied database folder

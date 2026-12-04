@@ -21,7 +21,20 @@ from work_paperclip_graph import locked
 LABELS={'zf-planner':('Hermes Planner','cto'),'zf-developer':('Hermes Developer','engineer'),
         'zf-reviewer':('Hermes Reviewer','qa')}
 MARKER='dotfiles-company-hermes-v1'
-BASE_STAGE_SHA256='01a1133fa27dd98a1d2a6cfb16a58e8139ff4cf172be8ea2734f9c56f72da982'
+# The stock scheduler file (server/dist/routes/issues.js) of each Paperclip release the acceptance battery has passed
+# on. A refresh keeps a qualification only on one of these. After a battery accepts a new release, add its hash,
+# taken from the published package and not from what happens to be installed; without it every later refresh
+# reports the registry as unqualified.
+ACCEPTED_STAGE_SHA256={
+    '01a1133fa27dd98a1d2a6cfb16a58e8139ff4cf172be8ea2734f9c56f72da982':'2026.1106.0',
+    'b51c6187892ee4d1d80e1c9c92a9552b2d984f9d8b0fb01e41ec355de7f7329e':'2026.1202.0',
+}
+
+
+def qualified_after_refresh(previous_qualified, unchanged, stage_sha256):
+    """Whether a refresh leaves the registry qualified: only when it was, nothing pinned changed, and the installed
+    scheduler file is one a battery accepted. The dry run and the apply both ask here, so they agree."""
+    return bool(previous_qualified) and bool(unchanged) and stage_sha256 in ACCEPTED_STAGE_SHA256
 
 
 def enroll_project(project_id,company_id,workspace,api,apply):
@@ -213,10 +226,9 @@ def main():
               'graph_tasks':previous.get('graph_tasks',{})}
     keep_enrolment(profiles,previous,cfg['hermes_home'])
     unchanged=all(previous.get('profiles',{}).get(k)==v for k,v in profiles.items()) and previous.get('contract')==contract
-    if unchanged:registry['qualified']=previous.get('qualified',False)
-    if contract['native_stage_sha256']!=BASE_STAGE_SHA256:
-        registry['qualified']=False
-        print('ACTION native scheduler differs from the graph qualification baseline; review and requalify before general intake.')
+    registry['qualified']=qualified_after_refresh(previous.get('qualified',False),unchanged,contract['native_stage_sha256'])
+    if contract['native_stage_sha256'] not in ACCEPTED_STAGE_SHA256:
+        print('ACTION native scheduler is not a release the battery has accepted; review and requalify before general intake.')
     write(state/'bin/work-paperclip',(Path(__file__).parents[1]/'shared/bin/work-paperclip').read_bytes(),args.apply,0o700)
     for name in ['hermes-paperclip','paperclip-run']:
         for directory in [state/'bin',Path.home()/'.local/bin']:link(directory/name,state/'bin/work-paperclip',args.apply)
@@ -232,7 +244,7 @@ def main():
             registry['graph_tasks']=fresh.get('graph_tasks',registry['graph_tasks'])
             registry['pilot_issue_ids']=fresh.get('pilot_issue_ids',registry['pilot_issue_ids'])
             if unchanged:
-                registry['qualified']=fresh.get('qualified',False)
+                registry['qualified']=qualified_after_refresh(fresh.get('qualified',False),unchanged,contract['native_stage_sha256'])
                 if 'qualification' in fresh:registry['qualification']=fresh['qualification']
             write(registry_file,json.dumps(registry,indent=2)+'\n',True)
     save_registry()

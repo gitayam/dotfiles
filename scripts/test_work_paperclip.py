@@ -13,7 +13,7 @@ import copy
 import io
 import sqlite3
 from contextlib import closing
-from setup_work_paperclip import validate_routing,config_fingerprint as setup_fingerprint,keep_enrolment
+from setup_work_paperclip import validate_routing,config_fingerprint as setup_fingerprint,keep_enrolment,qualified_after_refresh,ACCEPTED_STAGE_SHA256
 from audit_work_paperclip import config_fingerprint as audit_fingerprint,config_unchanged as audit_unchanged
 from setup_work_hermes import hermes_config
 import work_paperclip_graph as intake
@@ -70,6 +70,17 @@ class Protocol(unittest.TestCase):
         with self.assertRaises(runtime.RuntimeErrorSafe):runtime.role_config(self.registry,'zf-planner')
         changed={'zf-planner':dict(pin,**dict(zip(('config_sha256','config_core_sha256','config_version'),setup_fingerprint(f))))}
         self.assertNotEqual(keep_enrolment(changed,{'profiles':{'zf-planner':enrolled}},self.registry['hermes_home'])['zf-planner'],enrolled)
+    def test_a_refresh_keeps_a_qualification_only_on_a_scheduler_file_a_battery_accepted(self):
+        old,new=sorted(ACCEPTED_STAGE_SHA256,key=ACCEPTED_STAGE_SHA256.get)
+        self.assertEqual([ACCEPTED_STAGE_SHA256[old],ACCEPTED_STAGE_SHA256[new]],['2026.1106.0','2026.1202.0'])
+        for accepted in (old,new):
+            self.assertTrue(qualified_after_refresh(True,True,accepted))
+            self.assertFalse(qualified_after_refresh(True,False,accepted),'a pinned file or a role changed')
+            self.assertFalse(qualified_after_refresh(False,True,accepted),'a refresh never qualifies by itself')
+        # A release nobody ran the battery on: unqualified even when nothing else moved, in the dry run and the apply alike.
+        self.assertFalse(qualified_after_refresh(True,True,'f'*64))
+        self.assertTrue(all(len(k)==64 and set(k)<=set('0123456789abcdef') for k in ACCEPTED_STAGE_SHA256))
+
     def test_an_enrolment_without_the_counter_fields_refuses_a_moved_counter(self):
         f=Path(self.registry['hermes_home'])/'profiles/zf-planner/config.yaml';f.write_text('_config_version: 54\nmodel: m\n')
         self.registry['profiles']['zf-planner']['config_sha256']=hashlib.sha256(f.read_bytes()).hexdigest()
