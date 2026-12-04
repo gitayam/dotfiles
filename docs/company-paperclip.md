@@ -96,7 +96,13 @@ version under `~/.paperclip/cli/installs/` and points `current` at one.
    own credential, and on macOS the server cannot identify the calling process
    and says so in a warning); a new sweep and automatic continuation for
    interrupted tasks. The Hermes adapter's `execute.js` is byte-identical and
-   the silence scan differs only in batching.
+   the silence scan differs only in batching. Read the release between just
+   as closely: 2026.1117.0 gives every subtask its own execution workspace
+   (the phases of a request graph must share one; `accept-intake.py` asserts
+   each phase ran in the request's worktree, and they did), makes itself a
+   rollback floor by moving skill package contents out of the database, and
+   grants existing agents company-wide read of agent records by migration
+   (nine grants on this instance, seen as a row count that moved).
 2. **A canary beside the live instance.** Install the version into a scratch
    home with the same managed installer (`HOME=<scratch> paperclipai install
    --version X`, with `npm_config_ignore_scripts=true` and
@@ -146,7 +152,10 @@ version under `~/.paperclip/cli/installs/` and points `current` at one.
    previous payload and does not reverse migrations. With the service
    stopped, restore the backup of step 3 or put the copied database folder
    back, restore the registry that was qualified on the old version, and
-   start the job.
+   start the job. Switching the payload alone is not a rollback across
+   2026.1117.0: the old binary would look in the database for skill package
+   contents the new one has moved to file storage. The rollback itself was
+   not run; its restore was.
 
 Not exercised on 2026.1202.0: a server restart with a run live, the automatic
 continuation of an interrupted task, and a run of five minutes or more.
