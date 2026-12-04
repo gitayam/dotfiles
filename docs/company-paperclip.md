@@ -351,9 +351,9 @@ watchdog fold finalized stale active run"). The native record then shows
 `succeeded` with no exit code.
 
 The launcher passes a worker's output through as it arrives, and a Hermes
-worker in `chat -q` prints only at its end. So every run longer than five
-minutes is silent to the server from its start, and its last minute, between
-Done and exit, is open to the scan. All eleven counted runs of that night
+worker in `chat -q` prints only at its end. So until December 4 every run longer than five
+minutes was silent to the server from its start, and its last minute, between
+Done and exit, was open to the scan. All eleven counted runs of that night
 lasted five minutes or more. Ten exited before a scan found them, 5 to 71
 seconds after their Done; the eleventh took 83 and was stopped at 75. How often
 the scan runs was not measured. On November 28 a whole graph took about four
@@ -366,17 +366,35 @@ to start beside an unknown lease. For the approval, the last phase, nothing
 follows. A plan, develop or review run stopped this way would stop its graph
 for an operator. That has not been seen; it is what the code says.
 
-Open, and the owner's to choose, because either changes the launcher and so
-needs the battery again:
+Two changes to the launcher would close this, and either needs the battery
+again:
 
-- the launcher writes a line to its error stream every minute or two while the
-  worker runs, so that no run is silent; or
+- the launcher writes a line to its error stream every minute while the worker
+  runs, so that no run is silent; or
 - the launcher ends the worker once its Done has been accepted, so that there
   is no closing call to wait for (this also removes the wait the 180 seconds
   cover, and one large model call a phase).
 
-Neither is built. A smaller instruction set for workers shortens every call
-and is separate from both.
+The first is built, since December 4 (`LIVENESS_SECONDS` and `wait_for_worker`
+in `shared/bin/work-paperclip`). The line is
+`<UTC timestamp> work-paperclip: worker running, <n> s`. Three things about the
+installed server and adapter shaped it, read in their code on 2026.1106.0 and
+again on 2026.1202.0, where the scan and the Hermes adapter's `execute.js` are
+unchanged:
+
+- Any chunk on either stream counts as output, and the server records a run's
+  last output at most once a minute. A line a minute therefore keeps the
+  recorded time under about two minutes old, against a threshold of five.
+- The adapter shows a line of the error stream as an error unless it starts
+  with a timestamp, in which case it is filed as ordinary output.
+- The adapter takes the run's error message from error-stream lines holding
+  "error", "exception", "traceback" or "failed", and reads a session, token
+  counts and a cost out of both streams. The line holds none of those words.
+
+What this gives up: the scan also exists to notice a worker that hangs, and a
+hung worker now keeps printing. The adapter's own timeout (`timeoutSec`, 900
+in the enrolment) still ends it. The second change is not built. A smaller
+instruction set for workers shortens every call and is separate from both.
 
 `update_all` (the app upgrade command in `shared/zsh/.zsh_apps`) does not
 update the stack. Since November 28 it ends with `stack_update_notice`, which

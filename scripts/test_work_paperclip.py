@@ -288,6 +288,45 @@ class Protocol(unittest.TestCase):
                     with self.assertRaisesRegex(runtime.RuntimeErrorSafe,'still closing'):runtime.wait_for_graph_dependency(self.data,dep)
                     self.assertGreaterEqual(clock[0]-1000.0,runtime.PREDECESSOR_WAIT_SECONDS)
 
+    def test_a_running_worker_is_never_silent_for_the_servers_five_minutes(self):
+        import re
+        class Worker:
+            def __init__(self,clock,lasts):self.clock=clock;self.lasts=lasts
+            def poll(self):return None if self.clock[0]<self.lasts else 0
+        class Quiet:
+            """An interrupt that never comes; each wait is a tenth of a second of the fake clock."""
+            def __init__(self,clock,at=None):self.clock=clock;self.at=at
+            def wait(self,seconds):
+                self.clock[0]+=seconds
+                return self.at is not None and self.clock[0]>=self.at
+        class Stream:
+            def __init__(self,broken=False):self.buffer=self;self.lines=[];self.at=[];self.broken=broken;self.clock=None
+            def write(self,data):
+                if self.broken:raise BrokenPipeError()
+                self.lines.append(data);self.at.append(self.clock[0])
+            def flush(self):pass
+        # Seven minutes: the stretch a worker spent between its start and its closing call on 2026-12-03.
+        clock=[0.0];out=Stream();out.clock=clock
+        self.assertFalse(runtime.wait_for_worker(Worker(clock,420),Quiet(clock),out,clock=lambda:clock[0]))
+        self.assertGreaterEqual(len(out.lines),6)
+        gaps=[b-a for a,b in zip([0.0]+out.at,out.at+[420.0])]
+        self.assertLess(max(gaps),150,'the server stops a run after 300 s of silence and records output at most once a minute')
+        for line in out.lines:
+            text=line.decode()
+            self.assertTrue(text.endswith('\n') and text.count('\n')==1)
+            # What the installed adapter does with a line of the error stream: a timestamp first is ordinary output,
+            # and these words would become the run's error message or its session.
+            self.assertRegex(text,r'^\[?\d{4}[-/]\d{2}[-/]\d{2}T')
+            self.assertIsNone(re.search(r'error|exception|traceback|failed',text,re.I))
+            self.assertNotIn('session_id',text);self.assertIsNone(re.search(r'tokens?|cost|\$',text,re.I))
+        # A short run prints nothing; an interrupt is reported at once; a closed stream does not end the launcher.
+        clock=[0.0];out=Stream();out.clock=clock
+        self.assertFalse(runtime.wait_for_worker(Worker(clock,30),Quiet(clock),out,clock=lambda:clock[0]));self.assertEqual(out.lines,[])
+        clock=[0.0];out=Stream();out.clock=clock
+        self.assertTrue(runtime.wait_for_worker(Worker(clock,420),Quiet(clock,at=5),out,clock=lambda:clock[0]));self.assertLess(clock[0],6)
+        clock=[0.0];out=Stream(broken=True);out.clock=clock
+        self.assertFalse(runtime.wait_for_worker(Worker(clock,200),Quiet(clock),out,clock=lambda:clock[0]))
+
     def test_delegated_children_cannot_finish_parent_issue(self):
         with patch.dict('os.environ',{'HERMES_DELEGATED_CHILD_CONTEXT':'1'}),self.assertRaisesRegex(runtime.RuntimeErrorSafe,'children'):
             self.call('finish',lambda *x:self.issue)
