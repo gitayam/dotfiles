@@ -177,7 +177,13 @@ a work Mac, each silent until someone needed the thing:
   audit now reads the program file of the process listening on the service's
   port and fails `service_runtime_present` when that file is gone; its report
   carries the path under `service.runtime`. A removed file keeps its old name
-  in the system's listing, which is what makes this readable.
+  in the system's listing, which is what makes this readable. The same loss
+  can be read ahead of time: `service_launcher_unversioned` fails when what
+  the service's launchd job starts names one version's folder
+  (`…/Cellar/node/<version>/…`), which Paperclip's own updater writes into
+  its launcher (seen December 4, 2026; see "Updating Paperclip" in
+  [company-paperclip.md](company-paperclip.md)). The restart that repairs a
+  removed program file cannot work through such a launcher.
 - **The computer-use driver link.** See "Computer use on the work Mac".
 
 `python3 scripts/heal_work_stack.py` reports both and changes nothing. With

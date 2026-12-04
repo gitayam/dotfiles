@@ -260,8 +260,8 @@ install_orca() {
 # its own JSON file; without them postgres can't load libzstd), is run by hand.
 # The skipped ones fetch Copilot/OpenCode harness binaries. Bump both values
 # together after reading the release notes.
-PAPERCLIP_VERSION="2026.1106.0"
-PAPERCLIP_BEFORE="2026-11-08T00:00:00Z"
+PAPERCLIP_VERSION="2026.1202.0"
+PAPERCLIP_BEFORE="2026-12-04T00:00:00Z"
 # Usage: install_paperclip [npm prefix]
 install_paperclip() {
   local prefix="$1" root pkg major minor hydrated=0
