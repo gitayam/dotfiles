@@ -142,6 +142,20 @@ new results. Monitoring does not call models, poll releases, dispatch work,
 resume tasks or restart services. Only this new monitor is loaded; the existing
 gateway and Paperclip processes remain untouched.
 
+The job runs a copy of the audit that the installer writes to
+`~/zenithflow/.workstation/lib/`, not the file in this checkout. Until
+December 3, 2026 it ran the checkout's file, so it ran whatever branch was
+checked out there: for a day that was a branch up to seven merged pull
+requests behind, and the snapshot lacked the check added that day for a service running
+on a removed program file. After a merge that changes
+`audit_work_paperclip.py`, run `setup_work_monitor.py` (the dry run prints
+`WOULD WRITE` for a copy that differs) and then `--apply`; with the job loaded
+and its settings unchanged this replaces the copy only. `--health` reports the
+script every scheduled job of this setup runs under `jobs`, and
+`jobs_run_installed_scripts` fails when one is outside the private workspace or
+missing. Moving an already loaded monitor from the checkout's file to the copy
+changes its settings: stop it first (see below), then apply.
+
 `--health` also compares the running server version with its enrolled source,
 checks startup readiness and database backup health. Instance-wide native
 recovery counters can include historical or other-company issues; they are

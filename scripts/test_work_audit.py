@@ -7,8 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from audit_work_paperclip import collect,digest,config_fingerprint,service_health,write_report,board_health,hermes_runtime
-from setup_work_monitor import monitor_plist,check_owned,MARKER
+from audit_work_paperclip import collect,digest,config_fingerprint,service_health,write_report,board_health,hermes_runtime,job_health
+from setup_work_monitor import monitor_plist,check_owned,install_scripts,MARKER,SCRIPTS
 
 OLD='a'*40;NEW='b'*40
 
@@ -195,6 +195,42 @@ class Audit(unittest.TestCase):
         target.write_bytes(plistlib.dumps({'Comment':MARKER}));check_owned(target)
         link=self.root/'link';link.symlink_to(target)
         with self.assertRaises(ValueError):check_owned(link)
+    def job(self,agents,label,arguments,comment=MARKER):
+        (agents/(label+'.plist')).write_bytes(plistlib.dumps({'Label':label,'Comment':comment,'ProgramArguments':arguments}))
+    def test_a_job_passes_only_when_every_script_it_runs_is_a_copy_in_the_state_folder_that_exists(self):
+        agents=self.root/'LaunchAgents';agents.mkdir();copy=self.root/'lib/audit.py';copy.write_text('x')
+        other=tempfile.TemporaryDirectory();self.addCleanup(other.cleanup);checkout=Path(other.name)/'scripts/audit.py'
+        checkout.parent.mkdir();checkout.write_text('x')
+        def read():return job_health(self.root,{'checks':{'earlier':True},'all_pass':True,'scope':'s'},agents)
+        # Somebody else's job, and a file that is no job at all, are not this setup's to judge.
+        self.job(agents,'other.job',['/usr/bin/python3',str(checkout)],comment='someone else');(agents/'broken.plist').write_text('not a plist')
+        r=read();self.assertNotIn('jobs_run_installed_scripts',r['checks']);self.assertNotIn('jobs',r);self.assertTrue(r['all_pass'])
+        self.job(agents,'ours.audit',['/usr/bin/python3',str(copy),'--state',str(self.root)])
+        self.job(agents,'ours.intake',['/bin/sh','-c','/managed/hermes kanban specify --all; /usr/bin/python3 -I '+str(copy)+' --apply'],comment='Managed by dotfiles: company board intake')
+        r=read();self.assertTrue(r['checks']['jobs_run_installed_scripts']);self.assertTrue(r['all_pass'])
+        self.assertEqual(sorted(r['jobs']),['ours.audit','ours.intake'])
+        self.assertEqual(r['jobs']['ours.intake'],[{'script':str(copy),'installed':True,'present':True}])
+        # The file of a checkout: whatever branch is checked out there is what runs.
+        self.job(agents,'ours.audit',['/usr/bin/python3',str(checkout),'--state',str(self.root)])
+        r=read();self.assertFalse(r['checks']['jobs_run_installed_scripts']);self.assertFalse(r['all_pass'])
+        self.assertEqual(r['jobs']['ours.audit'],[{'script':str(checkout),'installed':False,'present':True}])
+        # A link in the state folder to that file is the same thing.
+        link=self.root/'lib/linked.py';link.symlink_to(checkout);self.job(agents,'ours.audit',['/usr/bin/python3',str(link)])
+        self.assertFalse(read()['checks']['jobs_run_installed_scripts'])
+        # A copy that is gone: the job runs nothing and its output is discarded.
+        self.job(agents,'ours.audit',['/usr/bin/python3',str(self.root/'lib/removed.py')])
+        r=read();self.assertFalse(r['checks']['jobs_run_installed_scripts'])
+        self.assertEqual(r['jobs']['ours.audit'][0]['present'],False)
+    def test_the_monitor_s_copy_is_written_only_on_apply_and_runs_with_no_checkout_beside_it(self):
+        state=self.root/'state';state.mkdir()
+        self.assertEqual(install_scripts(state,SCRIPTS,False),state/'lib');self.assertFalse((state/'lib').exists())
+        lib=install_scripts(state,SCRIPTS,True);source=Path(__file__).resolve().parent
+        for name in SCRIPTS:
+            self.assertEqual((lib/name).read_bytes(),(source/name).read_bytes());self.assertEqual(os.stat(lib/name).st_mode&0o777,0o600)
+        env={k:v for k,v in os.environ.items() if k!='PYTHONPATH'}
+        r=subprocess.run([sys.executable,'-B',str(lib/SCRIPTS[0]),'--help'],capture_output=True,text=True,cwd=self.root,env=env)
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertEqual(monitor_plist(state,lib/SCRIPTS[0],sys.executable)['ProgramArguments'][1],str((lib/SCRIPTS[0]).resolve()))
     def test_native_board_counts_do_not_emit_private_task_content_or_release_holds(self):
         home=self.root/'hermes';db=home/'kanban/boards/zenithflow/kanban.db';db.parent.mkdir(parents=True);db.touch()
         (self.root/'config.json').write_text(json.dumps({'scope':'device','hermes_home':str(home),'hermes':'/synthetic/hermes'}))

@@ -22,8 +22,7 @@ import subprocess
 import sys
 import time
 
-from audit_work_paperclip import http_json, listener_executable
-from work_paperclip_graph import atomic_json
+from audit_work_paperclip import http_json, listener_executable, write_report
 
 PAPERCLIP_LABEL='ing.paperclip.paperclipai'
 DRIVER_LINK=Path('/Applications/CuaDriver.app')
@@ -136,7 +135,7 @@ def main():
     a=p.parse_args();state=a.state.expanduser().resolve()
     report=heal(state,a.apply)
     if a.output:
-        atomic_json(a.output.expanduser(),report)
+        write_report(a.output,report)
         acted=[f for f in report['faults'] if f.get('found')]
         if acted:   # one line per tick that found something; a healthy tick writes no log
             log=state/'logs/stack-heal.log';log.parent.mkdir(parents=True,exist_ok=True)

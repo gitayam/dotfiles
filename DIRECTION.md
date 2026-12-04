@@ -71,8 +71,11 @@ summer; the Ansible half last changed 2026-07-31.
   merged automatically (ai-coding-env servers/hermes-coding/SHIP.md, e60e44a there).
 - Company device details (addresses, ids, private paths, task text) never appear here;
   they stay in the device's private workspace (docs/company-hermes.md).
-- On a work device the main checkout is live: a monitor and a scheduled board intake run
-  from it. Work in a separate worktree; never switch its branch or leave edits in it.
+- On a work device the main checkout is live: commands on `PATH` are links into it and the
+  setup scripts are run from it. Work in a separate worktree; never switch its branch or
+  leave edits in it. Scheduled jobs do not run from it: each installer copies the scripts
+  its job runs into the private workspace, and the audit fails a job that names a file
+  anywhere else (`jobs_run_installed_scripts`).
 
 ## Decisions
 

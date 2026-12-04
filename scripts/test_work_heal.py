@@ -3,11 +3,14 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import subprocess
+import sys
 import tempfile
 import unittest
 
 import heal_work_stack as heal
-from setup_work_heal import heal_plist, check_owned, MARKER, LABEL
+from setup_work_heal import heal_plist, check_owned, MARKER, LABEL, SCRIPTS
+from setup_work_monitor import install_scripts
 
 GONE={'pid':7,'executable':'/removed/by/an/upgrade/bin/node','present':False}
 HERE={'pid':8,'executable':'/installed/bin/node','present':True}
@@ -96,6 +99,14 @@ class Heal(unittest.TestCase):
         ours=self.root/'ours.plist';ours.write_bytes(plistlib.dumps(plist));check_owned(ours)
         link=self.root/'link.plist';os.symlink(ours,link)
         with self.assertRaisesRegex(ValueError,'symlink'):check_owned(link)
+    def test_the_copies_the_job_runs_need_no_file_of_the_checkout(self):
+        # Every module of this folder the repair script imports must be among the copies, or the installed job
+        # dies on its first line with its output discarded.
+        lib=install_scripts(self.state,SCRIPTS,True);self.assertEqual(SCRIPTS[0],'heal_work_stack.py')
+        self.assertEqual(sorted(p.name for p in lib.iterdir()),sorted(SCRIPTS))
+        env={k:v for k,v in os.environ.items() if k!='PYTHONPATH'}
+        r=subprocess.run([sys.executable,'-B',str(lib/SCRIPTS[0]),'--help'],capture_output=True,text=True,cwd=self.root,env=env)
+        self.assertEqual(r.returncode,0,r.stderr);self.assertIn('--apply',r.stdout)
     def test_only_the_enrolled_work_mac_is_healed(self):
         (self.state/'paperclip-hermes.json').write_text(json.dumps({'scope':'relay','api_base':'http://127.0.0.1:3100','hermes':'/h'}))
         with self.assertRaisesRegex(ValueError,'enrolled'):self.go(True)

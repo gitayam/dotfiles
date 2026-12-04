@@ -37,7 +37,10 @@ answers its health endpoint and can start nothing). `scripts/heal_work_stack.py`
 reports that and a stale computer-use driver link; `scripts/setup_work_heal.py
 --apply` installs a separate job that repairs those two, restarting Paperclip
 only with no run live in any company and at most once in thirty minutes. Read
-`.workstation/monitor/heal-latest.json` before restarting anything yourself. On a laptop,
+`.workstation/monitor/heal-latest.json` before restarting anything yourself. Both
+jobs run copies their installers write to `.workstation/lib`, not a checkout's
+files: after a merge that changes the audit or the repair script, run the two
+installers again, and read `jobs_run_installed_scripts` in the audit. On a laptop,
 install `scripts/setup_work_sleep_compensate.py --board <board> --apply` (the
 main installer records the choice with `--sleep-compensate` and prints this
 command): every minute it pushes running workers' active starts forward by the

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import tempfile
@@ -204,6 +205,30 @@ def service_health(state, report, api=None, runtime=None):
     return report
 
 
+def job_health(state, report, agents=None):
+    """Say which script each scheduled job of this setup runs, and whether it is an installed copy that exists.
+
+    A job that runs a file of a repository checkout runs whatever branch that checkout is on: one monitor ran an
+    audit up to seven merged pull requests old for a day, without the check added that day, while a session worked on a
+    branch there. A job that names a file that is gone runs nothing and, with its output discarded, says so nowhere.
+    Read from the LaunchAgents this setup marks as its own; no check is added where there are none."""
+    state=Path(state).expanduser().resolve();agents=Path(agents) if agents else Path.home()/'Library/LaunchAgents'
+    jobs={}
+    for plist in sorted(agents.glob('*.plist')):
+        try:job=plistlib.loads(plist.read_bytes())
+        except (OSError,ValueError,plistlib.InvalidFileException):continue
+        if not isinstance(job,dict) or not str(job.get('Comment') or '').startswith('Managed by dotfiles: '):continue
+        # An argument may be one script path or a whole shell line that names one.
+        scripts=[word for argument in job.get('ProgramArguments') or [] for word in str(argument).split() if word.endswith('.py')]
+        jobs[str(job.get('Label') or plist.stem)]=[
+            {'script':script,'installed':Path(script).resolve().is_relative_to(state),'present':Path(script).is_file()} for script in scripts]
+    if jobs:
+        report['checks']['jobs_run_installed_scripts']=all(s['installed'] and s['present'] for found in jobs.values() for s in found)
+        report['jobs']=jobs;report['all_pass']=all(report['checks'].values())
+        report['scope']+='; the script each scheduled job runs, which must be a copy in the private state folder'
+    return report
+
+
 def write_report(path, report):
     """Replace only the latest private snapshot, including incomplete checks."""
     path=Path(path).expanduser();path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -251,7 +276,7 @@ def main():
     a=p.parse_args()
     try:
         report=collect(a.state)
-        if a.health:service_health(a.state,report)
+        if a.health:service_health(a.state,report);job_health(a.state,report)
         if a.board:report['boards']=[board_health(a.state,b) for b in a.board]
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
         report={'observed_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'all_pass':False,
