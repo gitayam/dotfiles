@@ -14,7 +14,7 @@ import uuid
 MARKER='dotfiles-company-graph-v1'
 ROLES={'plan':'zf-planner','analysis':'zf-planner','develop':'zf-developer','review':'zf-reviewer','approve':'zf-planner'}
 CONTRACTS={
- 'plan':'Plan only. Read the task and repository instructions. Write a bounded plan with owned paths, acceptance commands, evidence boundary and stop conditions. Follow the requested plan path, otherwise use .agent-work/plan.md. Finish that evidence file. Do not implement or hand off.',
+ 'plan':'Plan only. Read the task and repository instructions. Write a bounded plan with owned paths, acceptance commands, evidence boundary and stop conditions. A file the task names for the plan, even a bare file name such as plan.md, is the requested plan path, relative to the worktree root; use .agent-work/plan.md only when the task names none. Finish that evidence file. Do not implement or hand off.',
  'analysis':'Produce the requested decision brief using evidence, business/system and non-code alternatives, unknowns and measurable next steps. Follow its artifact format. Finish an evidence file. No implementation, developer handoff or adoption of recommendations.',
  'develop':'Read the completed plan and implement only authorized owned paths. Preserve other work and repository policy. Run relevant checks within the approved execution boundary and record actual results. Finish an evidence file. Do not reassign.',
  'review':'Independently inspect the implementation or decision brief and original acceptance evidence. Do not edit implementation. Write review evidence; use finish if accepted or changes for a material defect, leaving visible rework.',

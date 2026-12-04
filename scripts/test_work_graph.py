@@ -69,6 +69,17 @@ class GraphIntake(unittest.TestCase):
         before=len(self.posts)
         with self.assertRaisesRegex(ValueError,'differs'):self.create()
         self.assertEqual(len(self.posts),before)
+    def test_a_plan_file_the_task_names_is_the_plan_path_and_the_default_is_for_no_name(self):
+        # 2026-12-03: a request said "write only plan.md"; the planner read the old sentence
+        # ("Follow the requested plan path, otherwise use .agent-work/plan.md"), reported that
+        # no plan path was requested and used the default, and every later phase wrote beside it.
+        contract=graph.CONTRACTS['plan']
+        self.assertIn('even a bare file name such as plan.md, is the requested plan path',contract)
+        self.assertIn('relative to the worktree root',contract)
+        self.assertIn('use .agent-work/plan.md only when the task names none',contract)
+        self.assertNotIn('otherwise use .agent-work/plan.md',contract)
+        self.assertEqual([p for p,c in graph.CONTRACTS.items() if '.agent-work' in c],['plan'])
+
     def test_distinct_keys_with_same_human_title_have_distinct_native_titles(self):
         first=self.create();self.request['request_key']='another-bounded-fixture';second=self.create()
         self.assertNotEqual(first['phase_ids']['approve'],second['phase_ids']['approve'])
