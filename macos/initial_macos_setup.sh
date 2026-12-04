@@ -9,6 +9,8 @@
 # Runs on the stock /bin/bash (3.2), so no associative arrays.
 # DRY_RUN=1 asks the questions, prints the brew commands instead of running
 # them, and skips sudo, system settings and the dotfile sync.
+# --installed prints every menu with what is already on this Mac marked, asks
+# nothing and changes nothing. Every list defaults to None.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -36,6 +38,69 @@ SYNC_ANSWER=""
 export HOMEBREW_NO_ASK=1
 export HOMEBREW_NO_ENV_HINTS=1
 
+# Installed on every run, without a question
+TERMINAL_APPS=("coreutils" "diceware" "git" "gh" "jq" "tree" "python" "ansible" "docker" "kubectl" "gnupg" "age" "magic-wormhole" "wireguard-tools" "ocrmypdf" "pandoc" "tesseract" "clamav" "ghostscript" "imagemagick" "tmux" "mosh" "sops" "autossh" "uv" "glab" "gitleaks")
+# qBittorrent's cask was disabled on 2026-09-01 (fails Gatekeeper); Transmission replaces it
+BASE_CASKS=("element" "firefox" "obsidian" "transmission" "simplex" "tailscale-app" "signal" "docker-desktop" "warp")
+
+# The app bundle each cask puts in /Applications (checked against `brew info
+# --cask --json=v2` on 2026-12-02). The menus use it to spot an app installed
+# outside Homebrew without a brew call per line, and install_cask uses it for
+# pkg-based casks, whose bundle Homebrew does not list. Add a line with a cask.
+cask_app() {
+  case "$1" in
+    visual-studio-code) echo "Visual Studio Code.app" ;;
+    # Homebrew renamed the cursor cask to grok-build-app; `cursor` still installs it
+    cursor|grok-build-app) echo "Grok Build.app" ;;
+    devin-desktop) echo "Devin.app" ;;
+    deepseek-harness) echo "DeepSeek Harness.app" ;;
+    chatgpt) echo "ChatGPT.app" ;;
+    claude) echo "Claude.app" ;;
+    lm-studio) echo "LM Studio.app" ;;
+    ollama-app) echo "Ollama.app" ;;
+    perplexity) echo "Perplexity.app" ;;
+    google-drive) echo "Google Drive.app" ;;
+    dropbox) echo "Dropbox.app" ;;
+    megasync) echo "MEGAsync.app" ;;
+    onedrive) echo "OneDrive.app" ;;
+    box-drive) echo "Box.app" ;;
+    sync) echo "Sync.app" ;;
+    protonvpn) echo "ProtonVPN.app" ;;
+    proton-mail) echo "Proton Mail.app" ;;
+    proton-pass) echo "Proton Pass.app" ;;
+    proton-drive) echo "Proton Drive.app" ;;
+    proton-mail-bridge) echo "Proton Mail Bridge.app" ;;
+    proton-meet) echo "Proton Meet.app" ;;
+    lumo) echo "Lumo.app" ;;
+    mullvad-vpn) echo "Mullvad VPN.app" ;;
+    mullvad-browser) echo "Mullvad Browser.app" ;;
+    keepassxc) echo "KeePassXC.app" ;;
+    bitwarden) echo "Bitwarden.app" ;;
+    1password) echo "1Password.app" ;;
+    cryptomator) echo "Cryptomator.app" ;;
+    veracrypt-fuse-t) echo "VeraCrypt.app" ;;
+    yubico-authenticator) echo "Yubico Authenticator.app" ;;
+    lulu) echo "LuLu.app" ;;
+    oversight) echo "OverSight.app" ;;
+    tor-browser) echo "Tor Browser.app" ;;
+    microsoft-word) echo "Microsoft Word.app" ;;
+    microsoft-excel) echo "Microsoft Excel.app" ;;
+    microsoft-powerpoint) echo "Microsoft PowerPoint.app" ;;
+    microsoft-outlook) echo "Microsoft Outlook.app" ;;
+    microsoft-teams) echo "Microsoft Teams.app" ;;
+    microsoft-onenote) echo "Microsoft OneNote.app" ;;
+    element) echo "Element.app" ;;
+    firefox) echo "Firefox.app" ;;
+    obsidian) echo "Obsidian.app" ;;
+    transmission) echo "Transmission.app" ;;
+    simplex) echo "SimpleX.app" ;;
+    tailscale-app) echo "Tailscale.app" ;;
+    signal) echo "Signal.app" ;;
+    docker-desktop) echo "Docker.app" ;;
+    warp) echo "Warp.app" ;;
+  esac
+}
+
 run_brew() {
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
     echo "  [dry-run] brew $*"
@@ -59,9 +124,11 @@ install_formula() {
 # app bundle is already in /Applications (installed outside Homebrew), or when
 # Homebrew has disabled the cask.
 # Usage: install_cask <token> ["Extra App Name.app"]
-# Pass the app name for pkg-based casks, whose app bundle Homebrew does not list.
+# The app name is for pkg-based casks, whose app bundle Homebrew does not list;
+# without one, cask_app's name for the token is used.
 install_cask() {
   local token="$1" extra_app="$2" info status reason replacement app
+  [[ -n "$extra_app" ]] || extra_app=$(cask_app "$token")
 
   if brew list --cask "$token" &>/dev/null; then
     echo "$token is already installed."
@@ -156,30 +223,135 @@ install_cli() {
   fi
 }
 
+# The menus. Each only prints, so --installed can show them without the questions.
+menu_editors() {
+  echo "Which code editors and coding agents would you like to install?"
+  menu_item "1. Visual Studio Code" "cask:visual-studio-code"
+  menu_item "2. Cursor" "cask:cursor|cask:grok-build-app|app:Cursor.app"
+  menu_item "3. Devin Desktop (formerly Windsurf)" "cask:devin-desktop"
+  menu_item "4. Claude Code (CLI)" "cmd:claude|cask:claude-code"
+  menu_item "5. Codex (OpenAI, CLI)" "cmd:codex|cask:codex"
+  menu_item "6. OpenCode (CLI)" "cmd:opencode|formula:opencode"
+  menu_item "7. Hermes Agent (Nous Research, CLI)" "cmd:hermes|formula:hermes-agent"
+  menu_item "8. DeepSeek Harness (desktop app, Apple Silicon only)" "cask:deepseek-harness"
+  menu_item "9. Orca (runs Codex/Claude/Cursor as observable lanes for an orchestrator; npm)" "npm:orcastrator"
+  menu_item "10. Paperclip (orchestrator: a local web UI that runs teams of agents with budgets; npm)" "npm:paperclipai"
+  menu_item "11. Gas Town (orchestrator: gt runs many Claude Code/Codex agents in tmux; Homebrew)" "formula:gastown"
+  echo "12. None (Default)"
+}
+
+menu_ai_apps() {
+  echo "Which AI Apps would you like to install?"
+  menu_item "1. ChatGPT" "cask:chatgpt"
+  menu_item "2. Claude" "cask:claude"
+  menu_item "3. LM Studio" "cask:lm-studio"
+  menu_item "4. Ollama (local models)" "cmd:ollama|cask:ollama-app"
+  menu_item "5. Perplexity" "cask:perplexity"
+  echo "6. Qwen (no Homebrew cask; prints the download page)"
+  echo "7. None (Default)"
+}
+
+menu_cloud_drives() {
+  echo "Which cloud drive apps would you like to install?"
+  echo "1. iCloud Drive (built-in)"
+  menu_item "2. Google Drive" "cask:google-drive"
+  menu_item "3. Dropbox" "cask:dropbox"
+  menu_item "4. pCloud" "app:pCloud Drive.app"
+  menu_item "5. MEGA" "cask:megasync"
+  menu_item "6. OneDrive" "cask:onedrive"
+  menu_item "7. Box" "cask:box-drive"
+  menu_item "8. Sync.com" "cask:sync"
+  menu_item "9. Syncthing" "formula:syncthing|app:Syncthing.app"
+  echo "10. None (Default)"
+}
+
+# Proton Wallet and Docs have no Mac app (web and mobile only)
+menu_proton() {
+  echo "Which Proton apps would you like to install?"
+  menu_item "1. Proton VPN" "cask:protonvpn|app:Proton VPN.app"
+  menu_item "2. Proton Mail (includes Calendar)" "cask:proton-mail"
+  menu_item "3. Proton Pass" "cask:proton-pass"
+  menu_item "4. Proton Drive" "cask:proton-drive"
+  menu_item "5. Proton Mail Bridge (paid plans; mail in Apple Mail, Thunderbird, Outlook)" "cask:proton-mail-bridge"
+  menu_item "6. Proton Meet" "cask:proton-meet"
+  menu_item "7. Proton Authenticator (Mac App Store; prints the link)" "app:Proton Authenticator.app"
+  menu_item "8. Proton Lumo (cask)" "cask:lumo"
+  echo "9. All of the above"
+  echo "10. None (Default)"
+  echo "   Proton Wallet and Docs have no Mac app: use wallet.proton.me, drive.proton.me"
+}
+
+# Digital Force Protection: picks from Irregularpedia's Quick DFP guide and
+# Privacy Guides. GPG Suite is left out: its last release is 2023.
+menu_dfp() {
+  echo "Digital Force Protection (DFP): which security and privacy tools would you like?"
+  echo "See https://irregularpedia.org/cybersecurity/prevention/quick-dfp"
+  echo "  Password managers"
+  menu_item "  1. KeePassXC (offline vault file)" "cask:keepassxc"
+  menu_item "  2. Bitwarden (synced vault)" "cask:bitwarden"
+  menu_item "  3. 1Password (synced vault, paid)" "cask:1password"
+  echo "  Encryption"
+  menu_item "  4. Cryptomator (encrypted vaults inside cloud drives)" "cask:cryptomator"
+  menu_item "  5. VeraCrypt (encrypted volumes; uses FUSE-T, no kernel extension)" "cask:veracrypt-fuse-t"
+  menu_item "  6. GnuPG with the macOS password prompt (pinentry-mac)" "formula:gnupg" "formula:pinentry-mac"
+  echo "  Keys and 2FA"
+  menu_item "  7. YubiKey tools (Yubico Authenticator, ykman)" "cask:yubico-authenticator" "formula:ykman"
+  echo "  Network and monitoring (Objective-See)"
+  menu_item "  8. LuLu outbound firewall" "cask:lulu"
+  menu_item "  9. BlockBlock and OverSight (alerts on new launch items and mic/camera use)" "cask:blockblock|path:/Library/Objective-See/BlockBlock" "cask:oversight"
+  echo "  Privacy"
+  menu_item "  10. Metadata scrubbing and AES archives (exiftool, mat2, 7-Zip)" "formula:exiftool" "formula:mat2" "formula:sevenzip"
+  menu_item "  11. Tor Browser" "cask:tor-browser"
+  echo "  12. All of the above"
+  echo "  13. None (Default)"
+}
+
+menu_microsoft() {
+  echo "Which Microsoft apps would you like to install?"
+  menu_item "1. Office (Word, Excel, PowerPoint)" "cask:microsoft-word" "cask:microsoft-excel" "cask:microsoft-powerpoint"
+  menu_item "2. Outlook" "cask:microsoft-outlook"
+  menu_item "3. Teams" "cask:microsoft-teams"
+  menu_item "4. OneNote" "cask:microsoft-onenote"
+  echo "5. None (Default)"
+}
+
+# --installed: every menu with its marks, and the two groups nobody is asked
+# about. Reads only; nothing is installed or changed.
+show_installed() {
+  echo "What this setup offers. [installed] marks what is already on this Mac;"
+  echo "an unmarked line is not installed. Nothing is installed or changed."
+  echo ""
+  echo "Installed on every run, without a question:"
+  installed_summary "Command-line tools" "${TERMINAL_APPS[@]/#/formula:}"
+  installed_summary "Apps" "${BASE_CASKS[@]/#/cask:}"
+  local menu
+  for menu in menu_editors menu_vibe_coding menu_ai_apps menu_cloud_drives menu_proton menu_dfp menu_microsoft; do
+    echo ""
+    "$menu"
+  done
+  echo ""
+  menu_item "Mullvad apps (Mullvad VPN, Mullvad Browser)" "cask:mullvad-vpn" "cask:mullvad-browser"
+  if secrets_ready; then
+    echo "Encrypted secrets (secret: sops + age)  [installed]"
+  else
+    echo "Encrypted secrets (secret: sops + age)"
+  fi
+}
+
 # Gather all user preferences at the beginning
 gather_user_preferences() {
   echo "======================================"
   echo "Initial MacOS Setup - User Preferences"
   echo "======================================"
   echo ""
+  print_menu_help
+  echo ""
 
   # Code Editor and Coding Agent Selection
-  echo "Which code editors and coding agents would you like to install?"
-  echo "1. Visual Studio Code"
-  echo "2. Cursor (Default)"
-  echo "3. Devin Desktop (formerly Windsurf)"
-  echo "4. Claude Code (CLI)"
-  echo "5. Codex (OpenAI, CLI)"
-  echo "6. OpenCode (CLI)"
-  echo "7. Hermes Agent (Nous Research, CLI)"
-  echo "8. DeepSeek Harness (desktop app, Apple Silicon only)"
-  echo "9. Orca (runs Codex/Claude/Cursor as observable lanes for an orchestrator; npm)"
-  echo "10. Paperclip (orchestrator: a local web UI that runs teams of agents with budgets; npm)"
-  echo "11. Gas Town (orchestrator: gt runs many Claude Code/Codex agents in tmux; Homebrew)"
-  echo "12. None"
-  echo -n "Enter your choice (1-12)(Default: 2) (multiple choices separated by commas): "
+  menu_editors
+  echo -n "Enter your choice (1-12)(Default: 12) (multiple choices separated by commas): "
   read editor_choice
-  EDITOR_CHOICES=($(parse_choices "${editor_choice:-2}"))
+  EDITOR_CHOICES=($(parse_choices "${editor_choice:-12}"))
 
   echo ""
 
@@ -188,14 +360,7 @@ gather_user_preferences() {
   echo ""
 
   # AI Apps Selection
-  echo "Which AI Apps would you like to install?"
-  echo "1. ChatGPT"
-  echo "2. Claude"
-  echo "3. LM Studio"
-  echo "4. Ollama (local models)"
-  echo "5. Perplexity"
-  echo "6. Qwen (no Homebrew cask; prints the download page)"
-  echo "7. None"
+  menu_ai_apps
   echo -n "Enter your choice (1-7)(Default: 7) (multiple choices separated by commas): "
   read ai_choice
   AI_CHOICES=($(parse_choices "${ai_choice:-7}"))
@@ -203,37 +368,15 @@ gather_user_preferences() {
   echo ""
 
   # Cloud Drive Selection
-  echo "Which cloud drive apps would you like to install?"
-  echo "1. iCloud Drive (built-in)"
-  echo "2. Google Drive"
-  echo "3. Dropbox"
-  echo "4. pCloud"
-  echo "5. MEGA"
-  echo "6. OneDrive"
-  echo "7. Box"
-  echo "8. Sync.com"
-  echo "9. Syncthing"
-  echo "10. None"
+  menu_cloud_drives
   echo -n "Enter your choice (1-10)(Default: 10) (multiple choices separated by commas): "
   read cloud_choice
   CLOUD_CHOICES=($(parse_choices "${cloud_choice:-10}"))
 
   echo ""
 
-  # VPN Apps Selection
-  # Proton Apps Selection. Lumo, Wallet and Docs have no Mac app (web and mobile only).
-  echo "Which Proton apps would you like to install?"
-  echo "1. Proton VPN"
-  echo "2. Proton Mail (includes Calendar)"
-  echo "3. Proton Pass"
-  echo "4. Proton Drive"
-  echo "5. Proton Mail Bridge (paid plans; mail in Apple Mail, Thunderbird, Outlook)"
-  echo "6. Proton Meet"
-  echo "7. Proton Authenticator (Mac App Store; prints the link)"
-  echo "8. Proton Lumo (cask)"
-  echo "9. All of the above"
-  echo "10. None"
-  echo "   Proton Wallet and Docs have no Mac app: use wallet.proton.me, drive.proton.me"
+  # Proton Apps Selection
+  menu_proton
   echo -n "Enter your choice (1-10)(Default: 10) (multiple choices separated by commas): "
   read proton_choice
   PROTON_CHOICES=($(parse_choices "${proton_choice:-10}"))
@@ -243,37 +386,22 @@ gather_user_preferences() {
 
   echo ""
 
-  echo -n "Do you want to install Mullvad apps (MullvadVPN, Browser)? (y/n)(Default: n): "
-  read INSTALL_MULLVAD
-  INSTALL_MULLVAD=${INSTALL_MULLVAD:-n}
+  installed_state "cask:mullvad-vpn" "cask:mullvad-browser"
+  if [[ "$INSTALLED_STATE" == "all" ]]; then
+    echo "Mullvad apps (Mullvad VPN, Mullvad Browser) are already installed. Nothing to ask."
+    INSTALL_MULLVAD="n"
+  else
+    echo -n "Do you want to install Mullvad apps (MullvadVPN, Browser)? (y/n)(Default: n): "
+    read INSTALL_MULLVAD
+    INSTALL_MULLVAD=${INSTALL_MULLVAD:-n}
+  fi
 
   echo ""
 
-  # Digital Force Protection: picks from Irregularpedia's Quick DFP guide and
-  # Privacy Guides. GPG Suite is left out: its last release is 2023.
-  echo "Digital Force Protection (DFP): which security and privacy tools would you like?"
-  echo "See https://irregularpedia.org/cybersecurity/prevention/quick-dfp"
-  echo "  Password managers"
-  echo "  1. KeePassXC (offline vault file) (Default)"
-  echo "  2. Bitwarden (synced vault)"
-  echo "  3. 1Password (synced vault, paid)"
-  echo "  Encryption"
-  echo "  4. Cryptomator (encrypted vaults inside cloud drives)"
-  echo "  5. VeraCrypt (encrypted volumes; uses FUSE-T, no kernel extension)"
-  echo "  6. GnuPG with the macOS password prompt (pinentry-mac)"
-  echo "  Keys and 2FA"
-  echo "  7. YubiKey tools (Yubico Authenticator, ykman)"
-  echo "  Network and monitoring (Objective-See)"
-  echo "  8. LuLu outbound firewall"
-  echo "  9. BlockBlock and OverSight (alerts on new launch items and mic/camera use)"
-  echo "  Privacy"
-  echo "  10. Metadata scrubbing and AES archives (exiftool, mat2, 7-Zip)"
-  echo "  11. Tor Browser"
-  echo "  12. All of the above"
-  echo "  13. None"
-  echo -n "Enter your choice (1-13)(Default: 1) (multiple choices separated by commas): "
+  menu_dfp
+  echo -n "Enter your choice (1-13)(Default: 13) (multiple choices separated by commas): "
   read dfp_choice
-  DFP_CHOICES=($(parse_choices "${dfp_choice:-1}"))
+  DFP_CHOICES=($(parse_choices "${dfp_choice:-13}"))
   if has_choice 12 "${DFP_CHOICES[@]}"; then
     DFP_CHOICES=(1 2 3 4 5 6 7 8 9 10 11)
   fi
@@ -281,12 +409,7 @@ gather_user_preferences() {
   echo ""
 
   # Microsoft Apps Selection
-  echo "Which Microsoft apps would you like to install?"
-  echo "1. Office (Word, Excel, PowerPoint)"
-  echo "2. Outlook"
-  echo "3. Teams"
-  echo "4. OneNote"
-  echo "5. None"
+  menu_microsoft
   echo -n "Enter your choice (1-5)(Default: 5) (multiple choices separated by commas): "
   read microsoft_choice
   MICROSOFT_CHOICES=($(parse_choices "${microsoft_choice:-5}"))
@@ -346,8 +469,7 @@ gather_user_preferences() {
 }
 
 install_terminal_apps() {
-  terminal_apps=("coreutils" "diceware" "git" "gh" "jq" "tree" "python" "ansible" "docker" "kubectl" "gnupg" "age" "magic-wormhole" "wireguard-tools" "ocrmypdf" "pandoc" "tesseract" "clamav" "ghostscript" "imagemagick" "tmux" "mosh" "sops" "autossh" "uv" "glab" "gitleaks")
-  for app in "${terminal_apps[@]}"; do
+  for app in "${TERMINAL_APPS[@]}"; do
     install_formula "$app"
   done
 }
@@ -443,16 +565,10 @@ install_gui_apps() {
     done
   fi
 
-  # qBittorrent's cask was disabled on 2026-09-01 (fails Gatekeeper); Transmission replaces it
-  install_cask element
-  install_cask firefox
-  install_cask obsidian
-  install_cask transmission
-  install_cask simplex
-  install_cask tailscale-app "Tailscale.app"
-  install_cask signal
-  install_cask docker-desktop
-  install_cask warp
+  local token
+  for token in "${BASE_CASKS[@]}"; do
+    install_cask "$token"
+  done
 
   for choice in "${PROTON_CHOICES[@]}"; do
     case $choice in
@@ -714,7 +830,20 @@ finish_steps_needing_user() {
   fi
 }
 
+usage() {
+  echo "Usage: $(basename "$0") [--installed]"
+  echo "  (no option)   ask what to install, then install it; DRY_RUN=1 only prints the installs"
+  echo "  --installed   show every menu with what is already installed marked; changes nothing"
+}
+
 main() {
+  case "${1:-}" in
+    "") ;;
+    --installed) show_installed; return 0 ;;
+    -h|--help) usage; return 0 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; return 2 ;;
+  esac
+
   echo "Detected: macOS $(sw_vers -productVersion) on $ARCH"
 
   gather_user_preferences
