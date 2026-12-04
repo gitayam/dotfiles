@@ -14,6 +14,8 @@
 # DRY_RUN=1 asks the questions, prints the install commands instead of running
 # them, and skips sudo, settings and the dotfile sync. It also runs on macOS,
 # for testing the flow.
+# --installed prints every menu with what is already on this machine marked,
+# asks nothing and changes nothing. Every list defaults to None.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -35,6 +37,12 @@ SYNC_ANSWER=""
 
 APT_UPDATED=0
 FLATHUB_READY=0
+
+# Installed on every run, without a question. Debian/Ubuntu names; kubectl is
+# not in their repos (see the summary)
+TERMINAL_DEBS=(curl zsh git gh jq tree python3 ansible docker.io gnupg age diceware
+  magic-wormhole wireguard-tools ocrmypdf pandoc tesseract-ocr clamav ghostscript imagemagick tmux mosh
+  autossh gitleaks)
 
 has_desktop() {
   [[ -n "${XDG_CURRENT_DESKTOP:-}${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]
@@ -220,10 +228,104 @@ install_protonvpn() {
   apt_install proton-vpn-gnome-desktop
 }
 
+# The menus. Each only prints, so --installed can show them without the questions.
+menu_editors() {
+  echo "Which code editors and coding agents would you like to install?"
+  menu_item "1. Visual Studio Code (snap; prints the download page without snap)" "cmd:code"
+  menu_item "2. Cursor (prints the download page)" "cmd:cursor"
+  menu_item "3. Claude Code (CLI)" "cmd:claude"
+  menu_item "4. Codex (OpenAI, CLI)" "cmd:codex"
+  menu_item "5. OpenCode (CLI)" "cmd:opencode"
+  menu_item "6. Hermes Agent (Nous Research, CLI)" "cmd:hermes"
+  menu_item "7. Orca (runs Codex/Claude/Cursor as observable lanes for an orchestrator; npm)" "npm:orcastrator"
+  menu_item "8. Paperclip (orchestrator: a local web UI that runs teams of agents with budgets; npm, Node 24.11+)" "npm:paperclipai"
+  menu_item "9. Gas Town (orchestrator: gt runs many Claude Code/Codex agents in tmux; pinned release binaries)" "cmd:gt" "cmd:bd" "cmd:dolt"
+  echo "10. None (Default)"
+}
+
+# ChatGPT, Claude and Perplexity have no Linux desktop app
+menu_ai_apps() {
+  echo "Which AI apps would you like to install?"
+  menu_item "1. Ollama (local models)" "cmd:ollama"
+  menu_item "2. LM Studio (prints the download page)" "cmd:lm-studio|cmd:lms"
+  echo "3. None (Default)"
+}
+
+# Drive and Lumo have no Linux app.
+# Proton Lumo has no Linux install line here on purpose: its .deb/.rpm links are
+# unpinned and unsigned with no published checksums, there is no signed Proton
+# repository or verified Flathub publisher, and AUR/snap packaging is unofficial.
+# DIRECTION.md forbids unpinned manual install lines. Proton publishing checksums
+# or signed repositories, a verified Flathub publisher, or an owner's explicit
+# exception would change this; until then use lumo.proton.me in a browser.
+menu_proton() {
+  echo "Which Proton apps would you like to install?"
+  menu_item "1. Proton VPN" "deb:proton-vpn-gnome-desktop"
+  menu_item "2. Proton Mail (includes Calendar)" "deb:proton-mail"
+  menu_item "3. Proton Pass" "deb:proton-pass"
+  menu_item "4. Proton Meet" "deb:proton-meet"
+  menu_item "5. Proton Authenticator" "deb:proton-authenticator"
+  menu_item "6. Proton Mail Bridge (paid plans; prints the download page)" "deb:protonmail-bridge"
+  echo "7. All of the above"
+  echo "8. None (Default)"
+  echo "   Drive, Lumo (AI), Wallet and Docs have no Linux app: use drive.proton.me, lumo.proton.me"
+}
+
+# Digital Force Protection, from Irregularpedia's Quick DFP guide and Privacy Guides
+menu_dfp() {
+  echo "Digital Force Protection (DFP): which security and privacy tools would you like?"
+  echo "See https://irregularpedia.org/cybersecurity/prevention/quick-dfp"
+  echo "  Password managers"
+  menu_item "  1. KeePassXC (offline vault file)" "deb:keepassxc"
+  menu_item "  2. Bitwarden (synced vault; Flathub, verified publisher)" "flatpak:com.bitwarden.desktop"
+  menu_item "  3. 1Password (synced vault, paid; Flathub, verified publisher)" "flatpak:com.onepassword.OnePassword"
+  echo "  Encryption"
+  menu_item "  4. Cryptomator (encrypted vaults inside cloud drives; Flathub, verified publisher)" "flatpak:org.cryptomator.Cryptomator"
+  menu_item "  5. VeraCrypt (encrypted volumes; prints the download page)" "cmd:veracrypt"
+  menu_item "  6. GnuPG with the desktop password prompt (pinentry-gnome3)" "deb:gnupg" "deb:pinentry-gnome3"
+  echo "  Keys and 2FA"
+  menu_item "  7. YubiKey tools (ykman)" "deb:yubikey-manager"
+  echo "  Network and monitoring"
+  menu_item "  8. OpenSnitch outbound firewall (Linux counterpart of LuLu)" "deb:opensnitch" "deb:python3-opensnitch-ui"
+  menu_item "  9. Lynis and rkhunter (security audit and rootkit scan)" "deb:lynis" "deb:rkhunter"
+  echo "  Privacy"
+  menu_item "  10. Metadata scrubbing and AES archives (exiftool, mat2, 7-Zip)" "deb:libimage-exiftool-perl" "deb:mat2" "deb:7zip"
+  menu_item "  11. Tor Browser (Flathub, verified publisher)" "flatpak:org.torproject.torbrowser-launcher"
+  echo "  12. All of the above"
+  echo "  13. None (Default)"
+}
+
+# --installed: every menu with its marks, and the groups nobody is asked about
+# item by item. Reads only; nothing is installed or changed.
+show_installed() {
+  echo "What this setup offers. [installed] marks what is already on this machine;"
+  echo "an unmarked line is not installed. Nothing is installed or changed."
+  echo ""
+  echo "Installed on every run, without a question:"
+  installed_summary "Command-line tools" "${TERMINAL_DEBS[@]/#/deb:}" "cmd:sops" "cmd:tailscale" "cmd:uv"
+  echo "Installed when you say yes to desktop apps:"
+  installed_summary "Desktop apps" "deb:libsecret-tools" "deb:signal-desktop" "deb:transmission-gtk" \
+    "flatpak:md.obsidian.Obsidian" "flatpak:chat.simplex.simplex" "flatpak:im.riot.Riot"
+  local menu
+  for menu in menu_editors menu_vibe_coding menu_ai_apps menu_proton menu_dfp; do
+    echo ""
+    "$menu"
+  done
+  echo ""
+  menu_item "Mullvad apps (Mullvad VPN, Mullvad Browser)" "deb:mullvad-vpn" "deb:mullvad-browser"
+  if secrets_ready; then
+    echo "Encrypted secrets (secret: sops + age)  [installed]"
+  else
+    echo "Encrypted secrets (secret: sops + age)"
+  fi
+}
+
 gather_user_preferences() {
   echo "======================================"
   echo "Initial Linux Setup - User Preferences"
   echo "======================================"
+  echo ""
+  print_menu_help
   echo ""
 
   if has_desktop; then
@@ -237,17 +339,7 @@ gather_user_preferences() {
   echo ""
 
   # Code Editor and Coding Agent Selection
-  echo "Which code editors and coding agents would you like to install?"
-  echo "1. Visual Studio Code (snap; prints the download page without snap)"
-  echo "2. Cursor (prints the download page)"
-  echo "3. Claude Code (CLI)"
-  echo "4. Codex (OpenAI, CLI)"
-  echo "5. OpenCode (CLI)"
-  echo "6. Hermes Agent (Nous Research, CLI)"
-  echo "7. Orca (runs Codex/Claude/Cursor as observable lanes for an orchestrator; npm)"
-  echo "8. Paperclip (orchestrator: a local web UI that runs teams of agents with budgets; npm, Node 24.11+)"
-  echo "9. Gas Town (orchestrator: gt runs many Claude Code/Codex agents in tmux; pinned release binaries)"
-  echo "10. None (Default)"
+  menu_editors
   echo -n "Enter your choice (1-10)(Default: 10) (multiple choices separated by commas): "
   read editor_choice
   EDITOR_CHOICES=($(parse_choices "${editor_choice:-10}"))
@@ -256,11 +348,8 @@ gather_user_preferences() {
   ask_vibe_coding
   echo ""
 
-  # AI Apps Selection. ChatGPT, Claude and Perplexity have no Linux desktop app.
-  echo "Which AI apps would you like to install?"
-  echo "1. Ollama (local models)"
-  echo "2. LM Studio (prints the download page)"
-  echo "3. None"
+  # AI Apps Selection
+  menu_ai_apps
   echo -n "Enter your choice (1-3)(Default: 3) (multiple choices separated by commas): "
   read ai_choice
   AI_CHOICES=($(parse_choices "${ai_choice:-3}"))
@@ -268,23 +357,8 @@ gather_user_preferences() {
   echo ""
 
   if [[ "$INSTALL_DESKTOP_APPS" == "y" ]]; then
-    # Proton Apps Selection. Drive and Lumo have no Linux app.
-    echo "Which Proton apps would you like to install?"
-    echo "1. Proton VPN"
-    echo "2. Proton Mail (includes Calendar)"
-    echo "3. Proton Pass"
-    echo "4. Proton Meet"
-    echo "5. Proton Authenticator"
-    echo "6. Proton Mail Bridge (paid plans; prints the download page)"
-    echo "7. All of the above"
-    echo "8. None"
-    # Proton Lumo has no Linux install line here on purpose: its .deb/.rpm links are
-    # unpinned and unsigned with no published checksums, there is no signed Proton
-    # repository or verified Flathub publisher, and AUR/snap packaging is unofficial.
-    # DIRECTION.md forbids unpinned manual install lines. Proton publishing checksums
-    # or signed repositories, a verified Flathub publisher, or an owner's explicit
-    # exception would change this; until then use lumo.proton.me in a browser.
-    echo "   Drive, Lumo (AI), Wallet and Docs have no Linux app: use drive.proton.me, lumo.proton.me"
+    # Proton Apps Selection
+    menu_proton
     echo -n "Enter your choice (1-8)(Default: 8) (multiple choices separated by commas): "
     read proton_choice
     PROTON_CHOICES=($(parse_choices "${proton_choice:-8}"))
@@ -293,39 +367,25 @@ gather_user_preferences() {
     fi
 
     echo ""
-    echo -n "Do you want to install Mullvad apps (Mullvad VPN, Mullvad Browser)? (y/n)(Default: n): "
-    read INSTALL_MULLVAD
-    INSTALL_MULLVAD=${INSTALL_MULLVAD:-n}
+    installed_state "deb:mullvad-vpn" "deb:mullvad-browser"
+    if [[ "$INSTALLED_STATE" == "all" ]]; then
+      echo "Mullvad apps (Mullvad VPN, Mullvad Browser) are already installed. Nothing to ask."
+      INSTALL_MULLVAD="n"
+    else
+      echo -n "Do you want to install Mullvad apps (Mullvad VPN, Mullvad Browser)? (y/n)(Default: n): "
+      read INSTALL_MULLVAD
+      INSTALL_MULLVAD=${INSTALL_MULLVAD:-n}
+    fi
 
     echo ""
     echo "Microsoft Office, Outlook and Teams have no Linux desktop apps: use office.com and teams.microsoft.com."
     echo ""
   fi
 
-  # Digital Force Protection, from Irregularpedia's Quick DFP guide and Privacy Guides
-  echo "Digital Force Protection (DFP): which security and privacy tools would you like?"
-  echo "See https://irregularpedia.org/cybersecurity/prevention/quick-dfp"
-  echo "  Password managers"
-  echo "  1. KeePassXC (offline vault file) (Default)"
-  echo "  2. Bitwarden (synced vault; Flathub, verified publisher)"
-  echo "  3. 1Password (synced vault, paid; Flathub, verified publisher)"
-  echo "  Encryption"
-  echo "  4. Cryptomator (encrypted vaults inside cloud drives; Flathub, verified publisher)"
-  echo "  5. VeraCrypt (encrypted volumes; prints the download page)"
-  echo "  6. GnuPG with the desktop password prompt (pinentry-gnome3)"
-  echo "  Keys and 2FA"
-  echo "  7. YubiKey tools (ykman)"
-  echo "  Network and monitoring"
-  echo "  8. OpenSnitch outbound firewall (Linux counterpart of LuLu)"
-  echo "  9. Lynis and rkhunter (security audit and rootkit scan)"
-  echo "  Privacy"
-  echo "  10. Metadata scrubbing and AES archives (exiftool, mat2, 7-Zip)"
-  echo "  11. Tor Browser (Flathub, verified publisher)"
-  echo "  12. All of the above"
-  echo "  13. None"
-  echo -n "Enter your choice (1-13)(Default: 1) (multiple choices separated by commas): "
+  menu_dfp
+  echo -n "Enter your choice (1-13)(Default: 13) (multiple choices separated by commas): "
   read dfp_choice
-  DFP_CHOICES=($(parse_choices "${dfp_choice:-1}"))
+  DFP_CHOICES=($(parse_choices "${dfp_choice:-13}"))
   if has_choice 12 "${DFP_CHOICES[@]}"; then
     DFP_CHOICES=(1 2 3 4 5 6 7 8 9 10 11)
   fi
@@ -362,10 +422,7 @@ gather_user_preferences() {
 }
 
 install_terminal_apps() {
-  # Debian/Ubuntu names; kubectl is not in their repos (see the summary)
-  apt_install curl zsh git gh jq tree python3 ansible docker.io gnupg age diceware \
-    magic-wormhole wireguard-tools ocrmypdf pandoc tesseract-ocr clamav ghostscript imagemagick tmux mosh \
-    autossh gitleaks
+  apt_install "${TERMINAL_DEBS[@]}"
   install_sops
   run_vendor_installer "Tailscale" tailscale https://tailscale.com/install.sh sh
   # uv/uvx: the aws wrapper in .zsh_aws and Python tools run through it (installs to ~/.local/bin)
@@ -612,7 +669,20 @@ configure_linux_settings() {
   fi
 }
 
+usage() {
+  echo "Usage: $(basename "$0") [--installed]"
+  echo "  (no option)   ask what to install, then install it; DRY_RUN=1 only prints the installs"
+  echo "  --installed   show every menu with what is already installed marked; changes nothing"
+}
+
 main() {
+  case "${1:-}" in
+    "") ;;
+    --installed) show_installed; return 0 ;;
+    -h|--help) usage; return 0 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; return 2 ;;
+  esac
+
   if ! command -v apt-get &>/dev/null; then
     if is_dry_run; then
       echo "[dry-run] No apt-get here; continuing to show the flow."

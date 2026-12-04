@@ -59,17 +59,162 @@ has_choice() {
   [[ " $* " == *" $value "* ]]
 }
 
-# The vibe-coding question, asked after the editor/agent question on both OSes
-ask_vibe_coding() {
+# --- What is already on this machine -----------------------------------------
+# The menus mark what is already installed, and `--installed` lists it without
+# asking anything. A probe looks only at PATH and the filesystem (no brew, apt,
+# flatpak or npm call per item), so a menu prints at once. Probes, as KIND:NAME:
+#   cmd:NAME        a command on PATH
+#   app:NAME.app    a macOS app bundle in /Applications or ~/Applications
+#   cask:TOKEN      a Homebrew cask (its Caskroom folder), or the app bundle the
+#                   OS script's cask_app names for it (installed outside Homebrew)
+#   formula:NAME    a Homebrew formula or alias (its opt link)
+#   deb:PACKAGE     a Debian package
+#   flatpak:APP_ID  a Flatpak app, system or user
+#   npm:PACKAGE     a global npm package (npm's own prefix or ~/.local)
+#   path:PATH       a file, folder or link
+# Tests point these at fakes with SETUP_BREW_PREFIX, SETUP_APP_DIRS,
+# SETUP_NPM_ROOTS and SETUP_FLATPAK_DIRS (colon-separated lists).
+
+# True if NAME exists in one of the colon-separated directories
+_in_dirs() {
+  local dirs="$1" name="$2" dir
+  local IFS=':'
+  for dir in $dirs; do
+    [[ -n "$dir" && -e "$dir/$name" ]] && return 0
+  done
+  return 1
+}
+
+# Homebrew's prefix without running brew, which may not be installed yet
+_setup_brew_prefix() {
+  local p
+  if [[ -z "${SETUP_BREW_PREFIX+set}" ]]; then
+    SETUP_BREW_PREFIX=""
+    for p in "${HOMEBREW_PREFIX:-}" /opt/homebrew /usr/local /home/linuxbrew/.linuxbrew; do
+      if [[ -n "$p" && -d "$p/Cellar" ]]; then
+        SETUP_BREW_PREFIX="$p"
+        break
+      fi
+    done
+  fi
+  [[ -n "$SETUP_BREW_PREFIX" ]]
+}
+
+# npm's global folders, asked for once (npm takes a moment to start)
+_setup_npm_roots() {
+  if [[ -z "${SETUP_NPM_ROOTS+set}" ]]; then
+    SETUP_NPM_ROOTS="$HOME/.local/lib/node_modules"
+    command -v npm &>/dev/null && SETUP_NPM_ROOTS="$(npm root -g 2>/dev/null):$SETUP_NPM_ROOTS"
+  fi
+}
+
+# Usage: is_present KIND:NAME
+is_present() {
+  local kind="${1%%:*}" name="${1#*:}" app
+  case "$kind" in
+    cmd) command -v "$name" &>/dev/null ;;
+    app) _in_dirs "${SETUP_APP_DIRS:-/Applications:$HOME/Applications}" "$name" ;;
+    cask)
+      _setup_brew_prefix && [[ -d "$SETUP_BREW_PREFIX/Caskroom/$name" ]] && return 0
+      declare -F cask_app >/dev/null || return 1
+      app=$(cask_app "$name")
+      [[ -n "$app" ]] && is_present "app:$app"
+      ;;
+    formula) _setup_brew_prefix && [[ -e "$SETUP_BREW_PREFIX/opt/$name" ]] ;;
+    deb)
+      command -v dpkg-query &>/dev/null &&
+        dpkg-query -W -f='${Status}' "$name" 2>/dev/null | grep -q "install ok installed"
+      ;;
+    flatpak) _in_dirs "${SETUP_FLATPAK_DIRS:-/var/lib/flatpak/app:$HOME/.local/share/flatpak/app}" "$name" ;;
+    npm)
+      _setup_npm_roots
+      _in_dirs "$SETUP_NPM_ROOTS" "$name/package.json"
+      ;;
+    path) [[ -e "$name" || -L "$name" ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+# Check the parts of one menu item. Each argument is one part, written as probes
+# joined by "|" (any one of them counts). Sets INSTALLED_STATE to all, some or
+# none, and INSTALLED_MISSING to the parts not found. Sets variables instead of
+# printing, so the caches above survive (a $(...) call would lose them).
+INSTALLED_STATE="none"
+INSTALLED_MISSING=()
+installed_state() {
+  local part probe found have=0
+  local -a probes
+  INSTALLED_STATE="none"
+  INSTALLED_MISSING=()
+  for part in "$@"; do
+    found=0
+    IFS='|' read -r -a probes <<< "$part"
+    for probe in "${probes[@]}"; do
+      if is_present "$probe"; then
+        found=1
+        break
+      fi
+    done
+    if [[ $found -eq 1 ]]; then
+      have=$((have + 1))
+    else
+      INSTALLED_MISSING+=("${probes[0]#*:}")
+    fi
+  done
+  if [[ $# -gt 0 && $have -eq $# ]]; then
+    INSTALLED_STATE="all"
+  elif [[ $have -gt 0 ]]; then
+    INSTALLED_STATE="some"
+  fi
+}
+
+# Print one menu line, marked when the item is already on this machine.
+# Usage: menu_item "4. Claude Code (CLI)" "cmd:claude|cask:claude-code" [more parts...]
+menu_item() {
+  local label="$1"; shift
+  installed_state "$@"
+  case "$INSTALLED_STATE" in
+    all) echo "$label  [installed]" ;;
+    some) echo "$label  [partly installed; missing: ${INSTALLED_MISSING[*]}]" ;;
+    *) echo "$label" ;;
+  esac
+}
+
+# One line for a group that gets no question, plus what is missing from it.
+# Usage: installed_summary "Command-line tools" part...
+installed_summary() {
+  local label="$1"; shift
+  installed_state "$@"
+  echo "$label: $(($# - ${#INSTALLED_MISSING[@]})) of $# installed"
+  if [[ ${#INSTALLED_MISSING[@]} -gt 0 ]]; then
+    echo "  not installed: ${INSTALLED_MISSING[*]}"
+  fi
+}
+
+# Said once, above the first menu
+print_menu_help() {
+  echo "Enter picks None in every list: type the numbers of what you want."
+  echo "[installed] marks what is already on this machine; picking it again only skips it."
+  echo "To see this list without the questions, run: $0 --installed"
+}
+
+# The vibe-coding menu. Items 1 and 3 are never marked: choosing them again
+# links whatever vibe-coding has added since.
+menu_vibe_coding() {
   echo "Add the shared AI coding setup from vibe-coding (git.juntogroups.org/public-repos/vibe-coding)?"
   echo "It is cloned to $VIBE_CODING_DIR and linked in, so 'git pull' there updates it."
   echo "Files you already have are never overwritten."
   echo "1. Claude Code rules and skills (~/.claude/rules, looper, vibe-orchestrator, cloud-escalator)"
-  echo "2. claude-switch: switch Claude Code between cloud and self-hosted backends (~/.local/bin)"
+  menu_item "2. claude-switch: switch Claude Code between cloud and self-hosted backends (~/.local/bin)" "cmd:claude-switch"
   echo "3. Mistral Vibe skills and agents (~/.vibe)"
-  echo "4. OpenCode config template (~/.config/opencode/opencode.json, only if you have none)"
+  menu_item "4. OpenCode config template (~/.config/opencode/opencode.json, only if you have none)" "path:$HOME/.config/opencode/opencode.json"
   echo "5. All of the above"
-  echo "6. None"
+  echo "6. None (Default)"
+}
+
+# The vibe-coding question, asked after the editor/agent question on both OSes
+ask_vibe_coding() {
+  menu_vibe_coding
   echo -n "Enter your choice (1-6)(Default: 6) (multiple choices separated by commas): "
   read vibe_choice
   VIBE_CODING_CHOICES=($(parse_choices "${vibe_choice:-6}"))
@@ -284,8 +429,18 @@ install_vibe_coding() {
 
 SETUP_SECRETS="n"
 
-# Asked up front with the other questions
+# `secret init` has run here: it records the key's backend and writes the store's .sops.yaml
+secrets_ready() {
+  [[ -f "$HOME/.config/sops/age/backend" && -f "${SECRETS_DIR:-$HOME/Git/secrets}/.sops.yaml" ]]
+}
+
+# Asked up front with the other questions; not asked when it is already set up
 ask_secrets() {
+  if secrets_ready; then
+    echo "Encrypted secrets (secret: sops + age) are already set up on this device. Nothing to ask."
+    SETUP_SECRETS="n"
+    return 0
+  fi
   echo "Encrypted secrets (secret: sops + age): API keys and .env values stay encrypted in"
   echo "${SECRETS_DIR:-$HOME/Git/secrets} and are decrypted only into the command that needs them."
   echo "This creates this device's key (in the Keychain / Secret Service) and the store."

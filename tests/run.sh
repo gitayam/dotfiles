@@ -1043,6 +1043,142 @@ linux_dry() {
 }
 check "Linux setup dry run: exits 0, no prompts after the questions" linux_dry
 
+# Enter at every question must choose nothing from any list. None is the last
+# item of each list, so every prompt's default must equal its highest number.
+lists_default_to_none() {
+  local log="$1" prompts
+  prompts=$(grep -oE '\(1-[0-9]+\)\(Default: [0-9]+\)' "$log")
+  [[ $(wc -l <<< "$prompts") -ge 4 ]] || { echo "found too few list prompts"; return 1; }
+  sed -E 's/\(1-([0-9]+)\)\(Default: ([0-9]+)\)/\1 \2/' <<< "$prompts" |
+    awk '$1 != $2 { print "a list defaults to item " $2 " of " $1; bad = 1 } END { exit bad }' || return 1
+  ! grep -E '^ *[0-9]+\. .*\(Default\)' "$log" | grep -v 'None (Default)' | grep -q . ||
+    { echo "an item other than None is labelled the default"; return 1; }
+  grep -q "No code editor or agent selected" "$log" && grep -q "No DFP tools selected" "$log" &&
+    grep -q "No vibe-coding setup selected" "$log" || { echo "an empty answer selected something"; return 1; }
+}
+if [[ "$OS" == Darwin ]]; then
+  mac_defaults_none() {
+    DRY_RUN=1 /bin/bash "$REPO/macos/initial_macos_setup.sh" < /dev/null > "$WORK/mac-none.log" 2>&1 || return 1
+    lists_default_to_none "$WORK/mac-none.log"
+  }
+  check "macOS setup: Enter at every list picks None" mac_defaults_none
+fi
+linux_defaults_none() {
+  SHELL=/bin/bash DRY_RUN=1 bash "$REPO/linux/initial_linux_setup.sh" < /dev/null > "$WORK/linux-none.log" 2>&1 || return 1
+  lists_default_to_none "$WORK/linux-none.log"
+}
+check "Linux setup: Enter at every list picks None" linux_defaults_none
+
+echo "== Setup: what is already installed"
+# A fake machine: Homebrew prefix, /Applications, npm root, flatpak and dpkg, so the
+# marks never depend on what this computer has
+fake_machine() {
+  local d="$WORK/fake-machine"
+  rm -rf "$d"
+  mkdir -p "$d/brew/Cellar" "$d/brew/Caskroom/keepassxc" "$d/brew/opt/exiftool" "$d/brew/opt/mat2" \
+    "$d/apps/Cursor.app" "$d/apps/Microsoft Word.app" "$d/apps/Mullvad VPN.app" \
+    "$d/npm/orcastrator" "$d/flatpak/com.bitwarden.desktop" "$d/bin" "$d/home"
+  echo '{}' > "$d/npm/orcastrator/package.json"
+  # dpkg-query knows two packages; gt is the only orchestrator binary present
+  printf '#!/bin/sh\ncase "$3" in keepassxc|lynis) printf "install ok installed";; *) exit 1;; esac\n' > "$d/bin/dpkg-query"
+  printf '#!/bin/sh\n' > "$d/bin/gt"
+  # If --installed ever fell through to the installer, it would meet these
+  # instead of the real sudo, Homebrew and downloads
+  printf '#!/bin/sh\nexit 1\n' > "$d/bin/sudo"
+  printf '#!/bin/sh\nexit 1\n' > "$d/bin/curl"
+  printf '#!/bin/sh\nexit 0\n' > "$d/bin/brew"
+  chmod +x "$d/bin/dpkg-query" "$d/bin/gt" "$d/bin/sudo" "$d/bin/curl" "$d/bin/brew"
+  echo "$d"
+}
+# on_fake DIR COMMAND...: run with every probe pointed at the fake machine
+# (DRY_RUN as well, so nothing here can install even by mistake)
+on_fake() {
+  local d="$1"; shift
+  DRY_RUN=1 HOME="$d/home" SECRETS_DIR="$d/home/Git/secrets" SETUP_BREW_PREFIX="$d/brew" SETUP_APP_DIRS="$d/apps" SETUP_NPM_ROOTS="$d/npm" \
+    SETUP_FLATPAK_DIRS="$d/flatpak" PATH="$d/bin:/usr/bin:/bin" "$@"
+}
+FM=$(fake_machine)
+
+probes() {
+  on_fake "$FM" bash -c '
+    REPO_ROOT="$1"; source "$1/shared/setup/common.sh"
+    cask_app() { [[ "$1" == microsoft-word ]] && echo "Microsoft Word.app"; }
+    fail() { echo "$1"; exit 1; }
+    is_present cask:keepassxc || fail "cask in the Caskroom not found"
+    is_present cask:microsoft-word || fail "cask installed outside Homebrew (app bundle) not found"
+    is_present cask:bitwarden && fail "absent cask reported present"
+    is_present formula:mat2 || fail "formula opt link not found"
+    is_present formula:sevenzip && fail "absent formula reported present"
+    is_present app:Cursor.app || fail "app bundle not found"
+    is_present npm:orcastrator || fail "global npm package not found"
+    is_present npm:paperclipai && fail "absent npm package reported present"
+    is_present flatpak:com.bitwarden.desktop || fail "flatpak app not found"
+    is_present deb:keepassxc || fail "deb package not found"
+    is_present deb:rkhunter && fail "absent deb package reported present"
+    is_present cmd:gt || fail "command on PATH not found"
+    is_present path:"$HOME" || fail "path not found"
+    [[ "$(menu_item "1. A" cask:keepassxc)" == "1. A  [installed]" ]] || fail "installed item not marked"
+    [[ "$(menu_item "2. B" cask:bitwarden)" == "2. B" ]] || fail "absent item marked"
+    [[ "$(menu_item "3. C" "cask:nope|app:Cursor.app")" == "3. C  [installed]" ]] || fail "alternative probe ignored"
+    [[ "$(menu_item "4. D" formula:exiftool formula:mat2 formula:sevenzip)" == "4. D  [partly installed; missing: sevenzip]" ]] ||
+      fail "partly installed item: $(menu_item "4. D" formula:exiftool formula:mat2 formula:sevenzip)"
+    out=$(installed_summary Tools deb:keepassxc deb:rkhunter)
+    [[ "$out" == "Tools: 1 of 2 installed"*"not installed: rkhunter" ]] || fail "summary: $out"
+  ' _ "$REPO"
+}
+check "setup probes: cask, app bundle, formula, npm, flatpak, deb, command; marks all/partly/none" probes
+
+# --installed prints the marked menus, asks nothing, and runs no installer
+mac_installed() {
+  local out
+  out=$(on_fake "$FM" /bin/bash "$REPO/macos/initial_macos_setup.sh" --installed < /dev/null) || { echo "exit $?"; return 1; }
+  grep -qx "2. Cursor  \[installed\]" <<< "$out" || { echo "Cursor.app not marked"; echo "$out"; return 1; }
+  grep -qx "1. Visual Studio Code" <<< "$out" || { echo "VS Code marked or missing"; return 1; }
+  grep -qx "  1. KeePassXC (offline vault file)  \[installed\]" <<< "$out" || { echo "KeePassXC not marked"; return 1; }
+  grep -q "1. Office (Word, Excel, PowerPoint)  \[partly installed; missing: microsoft-excel microsoft-powerpoint\]" <<< "$out" ||
+    { echo "Office not partly marked"; return 1; }
+  grep -q "9. Orca .*\[installed\]" <<< "$out" || { echo "Orca not marked"; return 1; }
+  grep -q "Mullvad apps .*\[partly installed; missing: mullvad-browser\]" <<< "$out" || { echo "Mullvad not partly marked"; return 1; }
+  grep -q "^Command-line tools: 0 of " <<< "$out" || { echo "no command-line summary"; return 1; }
+  ! grep -qE "Enter your choice|\(y/n\)|Installing|Queued" <<< "$out" || { echo "it asked or installed something"; return 1; }
+}
+check "macOS setup --installed: marks what is present, asks and installs nothing" mac_installed
+linux_installed() {
+  local out
+  out=$(on_fake "$FM" bash "$REPO/linux/initial_linux_setup.sh" --installed < /dev/null) || { echo "exit $?"; return 1; }
+  grep -qx "  1. KeePassXC (offline vault file)  \[installed\]" <<< "$out" || { echo "KeePassXC not marked"; echo "$out"; return 1; }
+  grep -q "  2. Bitwarden .*\[installed\]" <<< "$out" || { echo "Bitwarden flatpak not marked"; return 1; }
+  grep -q "  9. Lynis and rkhunter .*\[partly installed; missing: rkhunter\]" <<< "$out" || { echo "Lynis not partly marked"; return 1; }
+  grep -q "9. Gas Town .*\[partly installed; missing: bd dolt\]" <<< "$out" || { echo "Gas Town not partly marked"; return 1; }
+  grep -qx "3. Claude Code (CLI)" <<< "$out" || { echo "Claude Code marked or missing"; return 1; }
+  ! grep -qE "Enter your choice|\(y/n\)|Installing" <<< "$out" || { echo "it asked or installed something"; return 1; }
+}
+check "Linux setup --installed: marks what is present, asks and installs nothing" linux_installed
+setup_bad_option() {
+  bash "$REPO/linux/initial_linux_setup.sh" --nope < /dev/null > "$WORK/badopt.log" 2>&1
+  [[ $? -eq 2 ]] && grep -q "Unknown option: --nope" "$WORK/badopt.log" && ! grep -q "Enter your choice" "$WORK/badopt.log"
+}
+check "setup: an unknown option stops before any question" setup_bad_option
+
+# Mullvad and secrets are not asked about again once they are there
+skips_answered_questions() {
+  local d="$WORK/fake-done" out
+  rm -rf "$d"; cp -R "$FM" "$d"
+  mkdir -p "$d/apps/Mullvad Browser.app" "$d/home/.config/sops/age" "$d/home/Git/secrets"
+  echo file > "$d/home/.config/sops/age/backend"; : > "$d/home/Git/secrets/.sops.yaml"
+  out=$(on_fake "$d" bash -c '
+    source "$1" >/dev/null 2>&1 || exit 1
+    screen_lock_is_immediate() { return 0; }
+    fdesetup() { echo "FileVault is On."; }
+    gather_user_preferences < /dev/null
+    echo "MULLVAD=$INSTALL_MULLVAD SECRETS=$SETUP_SECRETS"
+  ' _ "$REPO/macos/initial_macos_setup.sh") || { echo "$out"; return 1; }
+  grep -q "Mullvad apps .* are already installed" <<< "$out" && grep -q "secrets .* already set up" <<< "$out" &&
+    grep -qx "MULLVAD=n SECRETS=n" <<< "$out" && ! grep -q "install Mullvad apps" <<< "$out" && ! grep -q "Set it up now" <<< "$out" ||
+    { echo "$out"; return 1; }
+}
+check "setup: Mullvad and secrets are not asked about when already there" skips_answered_questions
+
 echo ""
 echo "$PASSED passed, $FAILED failed"
 for f in "${FAILURES[@]}"; do echo "  failed: $f"; done
