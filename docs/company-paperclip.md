@@ -290,11 +290,17 @@ November 28 planner calls of the same size took under ten seconds. Other users
 of the model server were not measured. The Mac was not quiet either: other
 sessions ran throughout.
 
-Open before the next attempt: whether a file the request names for a phase is
-the requested path (a sentence in the plan contract of
-`work_paperclip_graph.py`, a pinned file) or whether `.agent-work/` evidence is
-acceptable (a change to the helper, which would then no longer be the unchanged
-one). The analysis graph, the cancellation fixture, the graph through normal
+Decided by the owner that evening: a file the request names is the path. The
+plan contract in `work_paperclip_graph.py` now says "A file the task names for
+the plan, even a bare file name such as plan.md, is the requested plan path,
+relative to the worktree root; use .agent-work/plan.md only when the task names
+none." The old sentence ("Follow the requested plan path, otherwise use
+.agent-work/plan.md") had been read three times out of five as "no path was
+requested". Only the planner is told where: in both graphs of December 3 the
+developer and the reviewer wrote beside the plan, and the developer said so in
+its evidence. The helper stays the unchanged one. The file is pinned, so the
+change is a refresh that keeps the registry unqualified, and the battery
+follows it. The analysis graph, the cancellation fixture, the graph through normal
 intake and the repeat were not run. Kanban dispatch does not depend on any of
 this: a developer card and a reviewer card completed on 0.23.6 in 30 and 76
 seconds.
