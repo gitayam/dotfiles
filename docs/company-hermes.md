@@ -207,6 +207,23 @@ either; with the job loaded this replaces the copies only. A job installed
 before December 3, 2026 names the checkout's file: remove it
 (`--remove --apply`) and install it again.
 
+The service repair has run for real once. On December 3, 2026 at 22:23 an
+old Homebrew `hermes-agent` formula was uninstalled, and Homebrew removed its
+unused dependencies with it. Node was one of them: it had only ever been
+installed as that formula's dependency, and the Paperclip service ran on it.
+The service kept answering its health endpoint. Node was installed again by
+name a minute later and landed in a new folder (`26.14.0_1`), so the running
+process still named a removed file. The job's next run, at 22:27, found no run
+live in either company, restarted the service and logged
+`service_runtime_removed repaired`; the audit read the new program file as
+present. Two things follow for a Mac that runs a service on a Homebrew program:
+
+- Install that program by name (`brew install node`), so it is not somebody
+  else's dependency. `brew list --installed-on-request` shows which are.
+- Before `brew uninstall`, set `HOMEBREW_NO_AUTOREMOVE=1` and read
+  `brew autoremove --dry-run`. An upgrade still replaces the folder a running
+  service was started from; the job is what covers that.
+
 What it does not repair, on purpose: a runtime that updated itself (the
 acceptance has to be repeated by a person), a role whose settings changed, a
 card that waits for an answer or ran out of steps, and anything that would
