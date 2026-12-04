@@ -57,7 +57,8 @@ and cancellation acceptance was repeated on that revision on November 22. The
 Desktop app installed 0.23.4 on November 25, which stood unaccepted for three
 days; on November 28 the operator updated to 0.23.5 with the board idle and
 repeated the acceptance on it the same hour, and the receipt names that
-revision. Read the installed version from the audit's `hermes` entry, not from
+revision. The Desktop app installed 0.23.6 on December 3; the acceptance run
+that day did not pass and the Paperclip path has been unqualified since. Read the installed version from the audit's `hermes` entry, not from
 this paragraph; see "Repeating the acceptance after a runtime update". Paperclip 2026.1117.0 is newer than the accepted 2026.1106.0 runtime.
 Its [release notes](https://github.com/paperclipai/paperclip/releases/tag/v2026.1117.0)
 change child workspace and rollback contracts. Keep the qualified runtime until
@@ -79,13 +80,30 @@ permission to restart a service used by another company or gateway session.
 
 ### Native profile metadata migrations
 
-Hermes can add `_config_version` and reformat a profile when it runs a native
-configuration migration. The exact-byte guard correctly refuses the changed
-file even if its model, tool and budget settings stayed identical. Do not
-remove that guard or overwrite an intentionally tuned profile to clear it.
+A Hermes update runs a configuration migration over every profile. The one
+seen most often rewrites a single line, the schema counter `_config_version`
+(54 to 56 in the three role profiles on 2026-12-03, nothing else), and that is
+no change to a role. An enrolment therefore records three things for each
+role's `config.yaml`: the exact hash (`config_sha256`), the hash without the
+top-level counter line (`config_core_sha256`) and the counter
+(`config_version`). The launcher, the audit and a refresh accept the exact
+bytes, or the same bytes with the counter moved **forward**. Everything else
+keeps the exact-byte rule: any other byte, a counter that went back, vanished,
+is not a whole number or appears twice, and every enrolment made before the
+two extra fields existed. A refresh after such a migration keeps the
+fingerprints the role was accepted under, so `qualified` survives it, and the
+audit's agent entries show the counter at enrolment and now.
 
-For this narrow case, preview the metadata-only requalification on the work
-device, then apply it with a new private receipt path:
+That rule says the role's settings are the accepted ones. It does not accept
+the runtime: an update that moved the counter also moved the Hermes revision,
+which `hermes_runtime_accepted` reports until the battery is repeated (see
+"Repeating the acceptance after a runtime update").
+
+A migration that adds the counter for the first time or reformats the file
+still changes the exact bytes and is refused. Do not remove that guard or
+overwrite an intentionally tuned profile to clear it. For that narrow case,
+preview the metadata-only requalification on the work device, then apply it
+with a new private receipt path:
 
 ```sh
 uv run --with PyYAML==6.0.3 --no-project python scripts/requalify_work_profile_metadata.py
@@ -123,6 +141,20 @@ failed snapshot if enrollment or the service becomes unavailable. Check
 new results. Monitoring does not call models, poll releases, dispatch work,
 resume tasks or restart services. Only this new monitor is loaded; the existing
 gateway and Paperclip processes remain untouched.
+
+The job runs a copy of the audit that the installer writes to
+`~/zenithflow/.workstation/lib/`, not the file in this checkout. Until
+December 3, 2026 it ran the checkout's file, so it ran whatever branch was
+checked out there: for a day that was a branch up to seven merged pull
+requests behind, and the snapshot lacked the check added that day for a service running
+on a removed program file. After a merge that changes
+`audit_work_paperclip.py`, run `setup_work_monitor.py` (the dry run prints
+`WOULD WRITE` for a copy that differs) and then `--apply`; with the job loaded
+and its settings unchanged this replaces the copy only. `--health` reports the
+script every scheduled job of this setup runs under `jobs`, and
+`jobs_run_installed_scripts` fails when one is outside the private workspace or
+missing. Moving an already loaded monitor from the checkout's file to the copy
+changes its settings: stop it first (see below), then apply.
 
 `--health` also compares the running server version with its enrolled source,
 checks startup readiness and database backup health. Instance-wide native
@@ -199,8 +231,9 @@ finished without an operator and its code passed the frozen oracle, but one
 phase had two native runs and its evidence files were under `.agent-work/`,
 the phase contract's default, not at the names the request gave.
 
-The two native runs are the predecessor wait doing its job. The launcher gives
-a predecessor 20 seconds to exit after its native Done. On November 18 that
+The two native runs are the predecessor wait doing its job. Until December 3
+the launcher gave a predecessor 20 seconds to exit after its native Done; it
+now gives 180 (see the end of this paragraph). On November 18 that
 took 3 to 12 seconds over 11 runs. On November 22 it took 5 to 15 seconds in
 14 of 15 runs, a model call being 1.4 times slower, and 26 seconds once, when
 a planner ran two more commands after `finish`. The next phase's first launch
@@ -208,8 +241,14 @@ was then refused with "The prior phase is still closing; no second Hermes
 writer was started", the native run failed with exit 2 and no launch record,
 and Paperclip started it again 35 seconds later without anyone asking. A phase
 with a failed first run of that shape and one succeeded run has had one
-writer. The margin is thin under load: the wait is part of the pinned launcher,
-so widening it is a contract change with its own acceptance.
+writer. The margin was thin under load. On December 3 a planner took 64
+seconds: it ran nothing after `finish`, but its closing model turn took that
+long on a model server where every turn of the session took 39 to 79 seconds.
+The wait is therefore 180 seconds (`PREDECESSOR_WAIT_SECONDS`): one closing
+turn at the role's 120 second request timeout, and the exit. A predecessor
+still closing after that is refused as before and Paperclip starts the phase
+again. The wait is part of the pinned launcher, so changing it is a contract
+change with its own acceptance.
 
 The same battery on Hermes 0.23.5, November 28, on an idle board with nothing
 else of the operator running: 12 native runs, 11 succeeded and one was
@@ -220,6 +259,124 @@ installed skill copies were byte-equal to their backups, the gateway booted
 with the board's limits, and a developer card and a reviewer card completed.
 What this does not show: the path under load, which is where the one refused
 launch of November 22 came from.
+
+December 3, Hermes 0.23.6 (installed by the Desktop app that afternoon): **not
+accepted**. The contract changed in the same pass (the launcher's role check
+and its predecessor wait), so the registry was left unqualified on purpose and
+the two steps of the first battery apply: the pilots turn general intake on,
+the graph through normal intake comes after. Three pilot coding graphs were
+recorded and none was counted:
+
+1. Never started. The Paperclip service was running on a Node build that an
+   upgrade had removed thirty hours earlier; the one run failed at spawn. The
+   service was restarted with no run live in either company. See "Faults that
+   look healthy" in [company-hermes.md](company-hermes.md).
+2. Finished without an operator and passed the frozen oracle, with two native
+   runs for the develop phase: the planner took 64 seconds to exit after its
+   Done and the 20 second wait refused the first launch.
+3. With the 180 second wait installed: one run a phase, planner closes of 53
+   and 57 seconds, the oracle passed, and every check of the unchanged helper
+   passed but the last. The four evidence files were under `.agent-work/`,
+   not at the names the request gave: the planner wrote
+   `.agent-work/plan.md` and reported that the request "named no requested
+   plan path", although it says "write only plan.md". The second graph did the
+   same, as did the first graph of November 22; the two of November 28 used
+   the requested names.
+
+The planner's model calls carried about 65 thousand input tokens each and took
+40 to 80 seconds that day; the developer's and the reviewer's, with small
+prompts, took 2 to 6 seconds on the same server at the same time, and on
+November 28 planner calls of the same size took under ten seconds. Other users
+of the model server were not measured. The Mac was not quiet either: other
+sessions ran throughout.
+
+Decided by the owner that evening: a file the request names is the path. The
+plan contract in `work_paperclip_graph.py` now says "A file the task names for
+the plan, even a bare file name such as plan.md, is the requested plan path,
+relative to the worktree root; use .agent-work/plan.md only when the task names
+none." The old sentence ("Follow the requested plan path, otherwise use
+.agent-work/plan.md") had been read three times out of five as "no path was
+requested". Only the planner is told where: in both graphs of December 3 the
+developer and the reviewer wrote beside the plan, and the developer said so in
+its evidence. The helper stays the unchanged one. The file is pinned, so the
+change is a refresh that keeps the registry unqualified, and the battery
+follows it.
+
+The battery again, that night from 22:36 with the sentence installed, the board
+idle and no other run live: **the pilot step passed and the final step did
+not, so the path is still not accepted.**
+
+- Pilot coding graph: accepted by the unchanged helper. One run a phase, the
+  frozen oracle, and all five files at the names the request gave, in the
+  worktree root.
+- Analysis graph: accepted by both unchanged helpers, with its two model-only
+  children overlapping and the installed skill loaded.
+- Cancellation: accepted. The run was cancelled while its tool was alive, the
+  tool's process was gone and no late marker appeared.
+- The pilot step of the receipt writer passed on those four receipts (seven
+  native runs) and turned general intake on for the last graph.
+- The coding graph through normal intake did its work: one run a phase, the
+  oracle passed, the five files at the requested names. The unchanged helper
+  rejected it at the approval run, whose native record had no exit code.
+  **Paperclip had finalized that run itself and interrupted its worker 75
+  seconds after the task was marked done**, while the worker was in its
+  closing model call. See "A run that says nothing for five minutes" below.
+- The repeat of the finished request started nothing, but it is the repeat of
+  a graph that was not accepted, and is kept under another name.
+
+The registry was put back to unqualified after the final step failed: the pilot
+step opens general intake only so that the last graph can use it. The pilot
+receipt is kept; running the pilot step again restores it in one command.
+
+Every worker that night took 49 to 83 seconds to exit after marking its phase
+done, the developer and the reviewer included. A session starts at about 15
+thousand input tokens and reaches 50 to 90 thousand by its last calls, from
+what the worker reads. On the shared model server a call of that size took
+about 3 seconds in some sessions and about a minute in others, the same day
+and the same roles, which is what a server that sometimes has the
+conversation's beginning ready and sometimes does not would show; the server
+was not asked. The closing call is one such call. The 180 second wait covered every one of them.
+
+Kanban dispatch does not depend on any of this: a developer card and a
+reviewer card completed on 0.23.6 in 30 and 76 seconds.
+
+#### A run that says nothing for five minutes
+
+Paperclip 2026.1106.0 scans its running runs for output. A run with no output
+for five minutes is a candidate (`ACTIVE_RUN_OUTPUT_SUSPICION_THRESHOLD_MS` in
+the server's recovery service), and when the task that run was working on is
+already resolved by that same run, the server finalizes the run as succeeded
+and stops its process (`modules/active-run-watchdog`, "Source-resolved
+watchdog fold finalized stale active run"). The native record then shows
+`succeeded` with no exit code.
+
+The launcher passes a worker's output through as it arrives, and a Hermes
+worker in `chat -q` prints only at its end. So every run longer than five
+minutes is silent to the server from its start, and its last minute, between
+Done and exit, is open to the scan. All eleven counted runs of that night
+lasted five minutes or more. Ten exited before a scan found them, 5 to 71
+seconds after their Done; the eleventh took 83 and was stopped at 75. How often
+the scan runs was not measured. On November 28 a whole graph took about four
+minutes.
+
+What it costs depends on the phase. The evidence is written and the task done
+before the interrupt, so nothing of the phase is lost. But the launcher records
+an interrupted worker as a lease in state `unknown`, and the next phase refuses
+to start beside an unknown lease. For the approval, the last phase, nothing
+follows. A plan, develop or review run stopped this way would stop its graph
+for an operator. That has not been seen; it is what the code says.
+
+Open, and the owner's to choose, because either changes the launcher and so
+needs the battery again:
+
+- the launcher writes a line to its error stream every minute or two while the
+  worker runs, so that no run is silent; or
+- the launcher ends the worker once its Done has been accepted, so that there
+  is no closing call to wait for (this also removes the wait the 180 seconds
+  cover, and one large model call a phase).
+
+Neither is built. A smaller instruction set for workers shortens every call
+and is separate from both.
 
 `update_all` (the app upgrade command in `shared/zsh/.zsh_apps`) does not
 update the stack. Since November 28 it ends with `stack_update_notice`, which

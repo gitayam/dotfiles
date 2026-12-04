@@ -35,6 +35,13 @@ run; only this says whether the model behind them kept up: how much slower each 
 gets as the board widens, and whether the board as a whole still gains. It is what
 happened, not a test: the bands differ in hour and in what the cards asked, and a shared
 model server has other users. Compare two windows before acting on one.
+
+Where a card's text tells its worker a step budget ("You have 24 model steps at most"),
+the number is compared with the limit of the profile that ran it. A card that states more
+than the role allows sends a worker to plan for steps it does not have: on the board this
+was written for, two of five planner cards told 40 against a limit of 24 ran out at 24.
+Only the number is read from the body. The limit is the profile's today, so give a window
+that starts after the last change of limits.
 """
 from __future__ import annotations
 
@@ -52,6 +59,7 @@ import time
 COMPLETED = "completed"
 BUDGET = re.compile(r"Iteration budget exhausted \((\d+)/(\d+)\)")
 TIME_LIMIT = re.compile(r"elapsed (\d+)s > limit (\d+)s")
+STATED = re.compile(r"\byou have (\d+) (?:model )?(?:steps|turns|iterations) at most\b", re.IGNORECASE)
 WIDTHS = ((1, 1), (2, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, None))
 
 
@@ -87,6 +95,12 @@ def read_scalar(config_path: str, section: str, key: str) -> str | None:
     return None
 
 
+def stated_steps(body) -> int | None:
+    """The step budget a card's text tells its worker, or None. Tool calls are not steps and are not read."""
+    match = STATED.search(body or "")
+    return int(match.group(1)) if match else None
+
+
 def profile_homes(hermes_home: str) -> dict[str, str]:
     """Profile name to its home folder; the default profile is the Hermes home itself."""
     homes = {"default": hermes_home}
@@ -115,11 +129,13 @@ def load(board_db: sqlite3.Connection, since: float | None = None) -> dict:
     """Cards, runs and event counts. With `since`: runs that started from then on, and the cards created or run from then on."""
     task_cols = columns(board_db, "tasks")
     override = "model_override" if "model_override" in task_cols else "null"
+    body = "body" if "body" in task_cols else "null"
     tasks = {}
     for row in board_db.execute(
-        f"select id, status, created_by, {override}, created_at, started_at, completed_at from tasks"
+        f"select id, status, created_by, {override}, created_at, started_at, completed_at, {body} from tasks"
     ):
-        tasks[row[0]] = dict(status=row[1], created_by=row[2] or "(none)", override=row[3], created_at=row[4], started_at=row[5], completed_at=row[6])
+        tasks[row[0]] = dict(status=row[1], created_by=row[2] or "(none)", override=row[3], created_at=row[4], started_at=row[5], completed_at=row[6],
+                             stated_steps=stated_steps(row[7]))
     run_cols = columns(board_db, "task_runs")
     pid = "worker_pid" if "worker_pid" in run_cols else "null"
     wstart = "worker_started_at" if "worker_started_at" in run_cols else "null"
@@ -267,6 +283,8 @@ def summarise(data: dict, facts: dict[str, dict], lookup=lambda profile, session
     budgets = collections.Counter()
     budget_by_creator = collections.Counter()
     time_deaths: list[dict] = []
+    stated = collections.Counter()
+    stated_pairs: dict[tuple, collections.Counter] = collections.defaultdict(collections.Counter)
     attempts_per_card = collections.Counter()
     from_admission = 0
     for run in runs:
@@ -290,6 +308,17 @@ def summarise(data: dict, facts: dict[str, dict], lookup=lambda profile, session
         if match:
             budgets[f"{match.group(1)}/{match.group(2)} {run['profile']}"] += 1
             budget_by_creator[task.get("created_by", "(none)")] += 1
+        told, cap = task.get("stated_steps"), facts.get(run["profile"], {}).get("step_cap")
+        if told is None:
+            stated["none"] += 1
+        elif not cap:
+            stated["limit_not_read"] += 1
+        else:
+            side = "equal" if told == cap else "above" if told > cap else "below"
+            stated[side] += 1
+            if side != "equal":
+                stated_pairs[(side, run["profile"], told, cap)]["runs"] += 1
+                stated_pairs[(side, run["profile"], told, cap)]["out_of_steps"] += 1 if match else 0
         match = TIME_LIMIT.search(run["error"])
         if match:
             time_deaths.append({"limit": int(match.group(2)), "elapsed": int(match.group(1))})
@@ -324,6 +353,11 @@ def summarise(data: dict, facts: dict[str, dict], lookup=lambda profile, session
         steps_on_completed_runs=step_rows,
         step_budget_exhausted=dict(budgets),
         step_budget_exhausted_by_card_author=dict(budget_by_creator),
+        stated_step_budget=dict(
+            equal=stated["equal"], below=stated["below"], above=stated["above"], none=stated["none"], limit_not_read=stated["limit_not_read"],
+            differing=[dict(side=side, profile=profile, told=told, limit=cap, runs=count["runs"], out_of_steps=count["out_of_steps"])
+                       for (side, profile, told, cap), count in sorted(stated_pairs.items(), key=lambda item: (item[0][0], -item[1]["runs"], item[0][1:]))],
+        ),
         time_limit_exceeded=len(time_deaths),
         time_limit_deaths=dict(
             by_limit=dict(sorted(collections.Counter(d["limit"] for d in time_deaths).items())),
@@ -340,6 +374,11 @@ def summarise(data: dict, facts: dict[str, dict], lookup=lambda profile, session
     return summary
 
 
+def differing_text(rows: list[dict]) -> str:
+    return "; ".join(f"{row['profile']} told {row['told']}, limit {row['limit']}: {row['runs']} runs" + (f", {row['out_of_steps']} out of steps" if row["out_of_steps"] else "")
+                     for row in rows)
+
+
 def look_at(summary: dict, small: int = 10) -> list[str]:
     """Plain sentences about what the counts suggest. A group under `small` runs is never compared."""
     notes = []
@@ -354,6 +393,10 @@ def look_at(summary: dict, small: int = 10) -> list[str]:
     if exhausted:
         by = ", ".join(f"{name} {count}" for name, count in sorted(summary["step_budget_exhausted_by_card_author"].items(), key=lambda item: -item[1]))
         notes.append(f"The step budget ran out on {exhausted} runs (by card author: {by}). A card that needs more steps than the profile allows cannot finish however often it is retried: split it or shorten its contract.")
+    above = [row for row in (summary.get("stated_step_budget") or {}).get("differing", []) if row["side"] == "above"]
+    if above:
+        notes.append(f"{sum(row['runs'] for row in above)} runs had a card that told the worker more steps than its role allows ({differing_text(above)}). "
+                     "A worker plans its reading for the number it is told and stops at the real one: write the role's limit, which this report prints, or no number.")
     for row in summary["steps_on_completed_runs"]:
         if row["cap"] and row["runs"] >= small and row["at_cap_or_one_below"] / row["runs"] >= 0.1:
             notes.append(f"{row['profile']}: {row['at_cap_or_one_below']} of {row['runs']} completed runs used the last or second-last allowed step (limit {row['cap']}). Contracts for this profile are close to the limit.")
@@ -400,6 +443,15 @@ def as_text(board: str, s: dict, window: str = "") -> str:
         cap = f"limit {row['cap']}" if row["cap"] else "limit not read"
         near = f"; {row['at_cap_or_one_below']} at the limit or one below" if row["cap"] else ""
         out.append(f"  Steps on completed runs, {row['profile']} ({cap}): median {row['median']}, 90th percentile {row['p90']}, most {row['max']}{near}.")
+    told = s.get("stated_step_budget") or {}
+    if told.get("equal") or told.get("differing"):
+        parts = [f"equal on {told['equal']} runs"]
+        for side in ("below", "above"):
+            rows = [row for row in told["differing"] if row["side"] == side]
+            if rows:
+                parts.append(f"{side} on {told[side]} ({differing_text(rows)})")
+        parts.append(f"none written on {told['none']}")
+        out.append(f"  Step budget written in the card, against the role's limit today: {', '.join(parts)}.")
     exhausted = ", ".join(f"{k} x{v}" for k, v in s["step_budget_exhausted"].items())
     limits = ""
     if s["time_limit_exceeded"]:

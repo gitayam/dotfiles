@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import urllib.parse
 import urllib.request
+import re
 import uuid
 
 from setup_work_hermes import write,link,company_skill
@@ -65,6 +66,38 @@ def validate_routing(cfg,c):
         for fallback in entry.get('fallback_chain',[]):check_entry(fallback)
 
 
+CONFIG_VERSION=re.compile(rb'(?m)^_config_version:[ \t]*(\d+)[ \t]*\r?\n?')
+
+
+def config_fingerprint(path):
+    """A role config's exact hash, its hash without Hermes's schema counter, and the counter (None unless there is
+    exactly one top-level `_config_version: <whole number>` line)."""
+    data=Path(path).read_bytes();found=CONFIG_VERSION.findall(data)
+    return (hashlib.sha256(data).hexdigest(),hashlib.sha256(CONFIG_VERSION.sub(b'',data)).hexdigest(),
+            int(found[0]) if len(found)==1 else None)
+
+
+def config_unchanged(path,enrolled):
+    """The enrolled bytes exactly, or the same bytes after Hermes's own migration moved its schema counter forward.
+    A Hermes update rewrites `_config_version` in every profile; that alone is no change to the role. Any other
+    byte, a counter that went back, or an enrolment without the two extra fields keeps the exact-byte rule."""
+    exact,core,version=config_fingerprint(path)
+    if exact==enrolled.get('config_sha256'):return True
+    was=enrolled.get('config_version')
+    return (bool(enrolled.get('config_core_sha256')) and core==enrolled['config_core_sha256']
+            and type(was) is int and type(version) is int and version>was)
+
+
+def keep_enrolment(profiles,previous,hermes_home):
+    """A refresh after a migration Hermes made alone keeps the fingerprints the role was accepted under, so the
+    registry still equals its qualification receipt and `qualified` survives the refresh."""
+    for role,p in profiles.items():
+        old=(previous.get('profiles') or {}).get(role) or {}
+        if old.get('config_core_sha256') and config_unchanged(Path(hermes_home)/'profiles'/role/'config.yaml',old):
+            p.update({k:old.get(k) for k in ('config_sha256','config_core_sha256','config_version')})
+    return profiles
+
+
 def profile_snapshot(cfg, home):
     import yaml
     if cfg['scope']!='device':raise ValueError('Native Paperclip workers belong on the company work Mac.')
@@ -84,7 +117,7 @@ def profile_snapshot(cfg, home):
             raise ValueError('Unapproved company inference route.')
         profiles[role]={'provider':provider,'model':model,'context':cfg['routes'][key]['context'],
             'max_turns':c.get('agent',{}).get('max_turns',16),
-            'config_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
+            **dict(zip(('config_sha256','config_core_sha256','config_version'),config_fingerprint(path))),
             'toolsets':[x for x in c['platform_toolsets']['cli'] if x not in {'kanban','code_execution'}],
             'agent_id':None}
     return profiles
@@ -178,6 +211,7 @@ def main():
               'contract':contract,
               'qualified':False,'pilot_issue_ids':previous.get('pilot_issue_ids',[]),
               'graph_tasks':previous.get('graph_tasks',{})}
+    keep_enrolment(profiles,previous,cfg['hermes_home'])
     unchanged=all(previous.get('profiles',{}).get(k)==v for k,v in profiles.items()) and previous.get('contract')==contract
     if unchanged:registry['qualified']=previous.get('qualified',False)
     if contract['native_stage_sha256']!=BASE_STAGE_SHA256:

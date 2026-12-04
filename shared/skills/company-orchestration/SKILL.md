@@ -30,7 +30,17 @@ The enrolled work Mac can install `scripts/setup_work_monitor.py --apply` after
 reviewing its dry run. This read-only LaunchAgent checks every five minutes and
 writes `.workstation/monitor/paperclip-latest.json`; check its timestamp and
 `fresh_until` before trusting it. It never calls models, dispatches or recovers
-tasks, changes inference routes or restarts the gateway/Paperclip. On a laptop,
+tasks, changes inference routes or restarts the gateway/Paperclip. A green
+status is not proof of work: the audit's `service_runtime_present` fails when
+the Paperclip service runs on a program file an upgrade removed (it still
+answers its health endpoint and can start nothing). `scripts/heal_work_stack.py`
+reports that and a stale computer-use driver link; `scripts/setup_work_heal.py
+--apply` installs a separate job that repairs those two, restarting Paperclip
+only with no run live in any company and at most once in thirty minutes. Read
+`.workstation/monitor/heal-latest.json` before restarting anything yourself. Both
+jobs run copies their installers write to `.workstation/lib`, not a checkout's
+files: after a merge that changes the audit or the repair script, run the two
+installers again, and read `jobs_run_installed_scripts` in the audit. On a laptop,
 install `scripts/setup_work_sleep_compensate.py --board <board> --apply` (the
 main installer records the choice with `--sleep-compensate` and prints this
 command): every minute it pushes running workers' active starts forward by the
@@ -49,8 +59,13 @@ about an upgrade; a version in a note or a guide is a dated claim. The Hermes
 Desktop app's update replaces the runtime and restarts the gateway, so start
 one only with no card running. Installed is not accepted: `accepted_revision`
 is what the qualification receipt names, and `null` means it names none.
-If native Hermes adds `_config_version` and reformats qualified YAML, preserve
-the exact-byte guard. The explicit `requalify_work_profile_metadata.py` helper
+A Hermes update's migration moves `_config_version` in every profile. A role
+keeps its enrolment when that counter alone moved forward: the launcher, the
+audit and a refresh read it alike, and the audit's agent entry shows the counter
+at enrolment and now. That accepts the role's settings, not the runtime, whose
+acceptance still has to be repeated. If native Hermes adds the counter for the
+first time or reformats qualified YAML, the exact-byte guard refuses the file:
+preserve that guard. The explicit `requalify_work_profile_metadata.py` helper
 can preview a narrowly scoped repair: removing only that metadata in memory and
 rendering with the installer must reproduce the accepted bytes exactly. Apply
 only with an idle enrolled Paperclip team and a new private receipt. Behavioral,
@@ -76,10 +91,37 @@ Choose the lightest useful workflow:
 - Orca for an independent bounded read-only lane. Its current company adapter
   does not edit or provide a Paperclip handoff. Check actual results.
 - AnyJev for advisory decisions; its score grants no execution/publication power.
+- Hermes computer use for work that exists only in a desktop app's window:
+  reading it, clicking, typing. Use it from an attended session of the root
+  profile (`hermes -t computer_use chat`, or a chat in the app), never as the
+  way to do what a file, a command or the `browser` toolset can do. A board
+  worker runs unattended: it may capture, but a click or keystroke is refused
+  when nobody can approve it, and a role whose model reads no images sees only
+  the accessibility tree. With approvals off the driver acts without asking:
+  say so before starting, and keep signed-in windows you do not need closed.
+
+When computer use fails, check before retrying, with the managed launcher
+(`~/.local/bin/hermes`; another `hermes` on `PATH` has answered "not
+installed" for a driver that was there): `hermes computer-use status`, then
+`permissions status`, then `doctor`. `doctor` with no answer, or a status that
+cannot say whether the two macOS grants exist, means the driver app is missing
+from `/Applications`: run dotfiles `hermes-setup` (report only) and then
+`hermes-setup --apply`, which links it; run it again after a Hermes update
+brings a new driver. A ❌ grant is the owner's to give in System Settings
+(`hermes computer-use permissions grant`); do not click a permission dialog
+yourself. Each symptom and its fix: dotfiles `docs/hermes-computer-use.md`.
 
 For a direct Kanban card, write the contract first: one input file that holds
 everything the worker needs, the one file it writes, the commands it may run,
-what is prohibited and a stop condition, sized for about 7 to 11 steps. Tell it
+what is prohibited and a stop condition, sized for about 7 to 11 steps. If the
+contract tells the worker how many steps it has, write the limit of the role
+that will run it, read from `report_work_board.py` ("limit 24" beside each
+profile) and never from memory or from another role's contract: a worker plans
+its reading for the number it is told and stops at the real one. On the measured
+board two of five planner cards told a builder's 40 against a limit of 24 ran
+out at 24, one mid-file and one with no step left to close the card;
+`report_work_board.py` and
+`report_work_blocks.py` print the stated number beside the limit. Tell it
 to write "not in the input" where the input is silent, and to complete and say
 what stopped it rather than block. Create the card with `--body-file`, the model
 and provider, `--max-runtime`, an idempotency key and, for a chain, `--parent`:

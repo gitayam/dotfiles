@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import tempfile
@@ -17,6 +18,28 @@ import urllib.request
 def digest(path):
     try:return hashlib.sha256(Path(path).read_bytes()).hexdigest()
     except OSError:return None
+
+
+CONFIG_VERSION=re.compile(rb'(?m)^_config_version:[ \t]*(\d+)[ \t]*\r?\n?')
+
+
+def config_fingerprint(path):
+    """A role config's exact hash, its hash without Hermes's schema counter, and the counter (None unless there is
+    exactly one top-level `_config_version: <whole number>` line)."""
+    data=Path(path).read_bytes();found=CONFIG_VERSION.findall(data)
+    return (hashlib.sha256(data).hexdigest(),hashlib.sha256(CONFIG_VERSION.sub(b'',data)).hexdigest(),
+            int(found[0]) if len(found)==1 else None)
+
+
+def config_unchanged(path,enrolled):
+    """The enrolled bytes exactly, or the same bytes after Hermes's own migration moved its schema counter forward.
+    A Hermes update rewrites `_config_version` in every profile; that alone is no change to the role. Any other
+    byte, a counter that went back, or an enrolment without the two extra fields keeps the exact-byte rule."""
+    exact,core,version=config_fingerprint(path)
+    if exact==enrolled.get('config_sha256'):return True
+    was=enrolled.get('config_version')
+    return (bool(enrolled.get('config_core_sha256')) and core==enrolled['config_core_sha256']
+            and type(was) is int and type(version) is int and version>was)
 
 
 def http_json(base,path):
@@ -100,7 +123,9 @@ def collect(state,api=None):
             checks['hermes_runtime_accepted']=valid and named['revision']==runtime.get('revision')
     agents=[]
     for role,p in reg['profiles'].items():
-        checks[role+'_config']=digest(Path(reg['hermes_home'])/'profiles'/role/'config.yaml')==p['config_sha256']
+        config=Path(reg['hermes_home'])/'profiles'/role/'config.yaml'
+        try:checks[role+'_config']=config_unchanged(config,p);counter=config_fingerprint(config)[2]
+        except OSError:checks[role+'_config']=False;counter=None
         checks[role+'_context']=p.get('context',0)>=65536
         a=api('/api/agents/'+p['agent_id']);cfg=a.get('adapterConfig') or {};heartbeat=(a.get('runtimeConfig') or {}).get('heartbeat') or {}
         checks[role+'_binding']=a.get('companyId')==reg['company_id'] and a.get('adapterType')=='hermes_local' and cfg.get('hermesCommand')==str(state/'bin/hermes-paperclip')
@@ -110,7 +135,9 @@ def collect(state,api=None):
         # What a Paperclip run of this role may take, beside what its profile allows: setup keeps a lower adapter limit.
         limit=cfg.get('maxTurnsPerRun')
         agents.append({'profile':role,'status':a.get('status'),'provider':p.get('provider'),'model':p.get('model'),'max_turns':p.get('max_turns'),
-                       'run_turn_limit':limit if type(limit) is int else None})
+                       'run_turn_limit':limit if type(limit) is int else None,
+                       # Hermes's schema counter at enrolment and now: a difference with a passing check is a migration, not drift.
+                       'config_version':{'enrolled':p.get('config_version'),'now':counter}})
     live=api('/api/companies/'+reg['company_id']+'/live-runs');live=live.get('items',live) if isinstance(live,dict) else live
     active=[{'id':r['id'],'status':r['status']} for r in live if r['status'] in {'running','queued','scheduled_retry'}]
     package=paths['native_stage_sha256'].parent.parent.parent/'package.json'
@@ -127,15 +154,40 @@ def latest_stable():
     return {'version':v['tag_name'].removeprefix('v'),'published_at':v['published_at'],'url':v['html_url']}
 
 
-def service_health(state, report, api=None):
+LSOF='/usr/sbin/lsof' if Path('/usr/sbin/lsof').exists() else 'lsof'
+
+
+def listener_executable(api_base, run=subprocess.run):
+    """The program file of the process that listens on the service's port, as the system names it. A removed file
+    keeps its old name there, which is how a service running on an upgraded-away runtime is seen. None when the
+    listener or its program cannot be read: that is 'not known', never 'missing'."""
+    try:
+        port=urllib.parse.urlsplit(api_base).port
+        if not port:return None
+        found=run([LSOF,'-nP','-iTCP:'+str(port),'-sTCP:LISTEN','-Fp'],capture_output=True,text=True,timeout=10).stdout
+        pid=next((line[1:] for line in found.splitlines() if line.startswith('p') and line[1:].isdigit()),None)
+        if not pid:return None
+        proc=Path('/proc')/pid/'exe'
+        if proc.is_symlink():
+            name=os.readlink(proc);gone=name.endswith(' (deleted)')
+            return {'pid':int(pid),'executable':name[:-len(' (deleted)')] if gone else name,'present':not gone}
+        files=run([LSOF,'-a','-p',pid,'-d','txt','-Fn'],capture_output=True,text=True,timeout=10).stdout
+        name=next((line[1:] for line in files.splitlines() if line.startswith('n/')),None)
+        return {'pid':int(pid),'executable':name,'present':Path(name).exists()} if name else None
+    except (OSError,ValueError,subprocess.SubprocessError):return None
+
+
+def service_health(state, report, api=None, runtime=None):
     """Add service evidence without treating recovery counters as stuck workers."""
     reg=json.loads((Path(state)/'paperclip-hermes.json').read_text())
+    served=(runtime or listener_executable)(reg.get('api_base') or '')
     api=api or (lambda path:http_json(reg['api_base'],path))
     health=api('/api/health')
     backup=health.get('databaseBackup') or {}
     report['checks']['service_ready']=health.get('status')=='ok' and (health.get('startupRecovery') or {}).get('phase')=='ready'
     report['checks']['service_version_matches_source']=bool(report['paperclip_version']) and health.get('version')==report['paperclip_version']
     report['checks']['database_backup_healthy']=backup.get('enabled') is True and backup.get('status')=='ok'
+    if served:report['checks']['service_runtime_present']=served.get('present') is True
     report['service']={
         'version':health.get('version'),
         'startup_phase':(health.get('startupRecovery') or {}).get('phase'),
@@ -144,9 +196,36 @@ def service_health(state, report, api=None):
         'native_recovery_counts':{k:v for k,v in (health.get('nativeRecovery') or {}).items()
                                   if isinstance(v,int) and not isinstance(v,bool) and v>=0},
         'recovery_scope':'Instance-wide counters can describe historical or other-company work. Reconcile issue/run records before taking action.',
+        # The file the running service was started from. An upgrade that removes it leaves the service answering
+        # health checks and unable to start any run; a restart with nothing running repairs it.
+        'runtime':{'executable':(served or {}).get('executable'),'present':(served or {}).get('present')},
     }
     report['all_pass']=all(report['checks'].values())
     report['scope']+='; running service version, startup and database backup health; recovery counters are advisory'
+    return report
+
+
+def job_health(state, report, agents=None):
+    """Say which script each scheduled job of this setup runs, and whether it is an installed copy that exists.
+
+    A job that runs a file of a repository checkout runs whatever branch that checkout is on: one monitor ran an
+    audit up to seven merged pull requests old for a day, without the check added that day, while a session worked on a
+    branch there. A job that names a file that is gone runs nothing and, with its output discarded, says so nowhere.
+    Read from the LaunchAgents this setup marks as its own; no check is added where there are none."""
+    state=Path(state).expanduser().resolve();agents=Path(agents) if agents else Path.home()/'Library/LaunchAgents'
+    jobs={}
+    for plist in sorted(agents.glob('*.plist')):
+        try:job=plistlib.loads(plist.read_bytes())
+        except (OSError,ValueError,plistlib.InvalidFileException):continue
+        if not isinstance(job,dict) or not str(job.get('Comment') or '').startswith('Managed by dotfiles: '):continue
+        # An argument may be one script path or a whole shell line that names one.
+        scripts=[word for argument in job.get('ProgramArguments') or [] for word in str(argument).split() if word.endswith('.py')]
+        jobs[str(job.get('Label') or plist.stem)]=[
+            {'script':script,'installed':Path(script).resolve().is_relative_to(state),'present':Path(script).is_file()} for script in scripts]
+    if jobs:
+        report['checks']['jobs_run_installed_scripts']=all(s['installed'] and s['present'] for found in jobs.values() for s in found)
+        report['jobs']=jobs;report['all_pass']=all(report['checks'].values())
+        report['scope']+='; the script each scheduled job runs, which must be a copy in the private state folder'
     return report
 
 
@@ -197,7 +276,7 @@ def main():
     a=p.parse_args()
     try:
         report=collect(a.state)
-        if a.health:service_health(a.state,report)
+        if a.health:service_health(a.state,report);job_health(a.state,report)
         if a.board:report['boards']=[board_health(a.state,b) for b in a.board]
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
         report={'observed_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'all_pass':False,

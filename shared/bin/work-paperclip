@@ -57,12 +57,34 @@ def atomic_json(path, value):
     tmp.replace(path)
 
 
+CONFIG_VERSION=re.compile(rb'(?m)^_config_version:[ \t]*(\d+)[ \t]*\r?\n?')
+
+
+def config_fingerprint(path):
+    """A role config's exact hash, its hash without Hermes's schema counter, and the counter (None unless there is
+    exactly one top-level `_config_version: <whole number>` line)."""
+    data=Path(path).read_bytes();found=CONFIG_VERSION.findall(data)
+    return (hashlib.sha256(data).hexdigest(),hashlib.sha256(CONFIG_VERSION.sub(b'',data)).hexdigest(),
+            int(found[0]) if len(found)==1 else None)
+
+
+def config_unchanged(path,enrolled):
+    """The enrolled bytes exactly, or the same bytes after Hermes's own migration moved its schema counter forward.
+    A Hermes update rewrites `_config_version` in every profile; that alone is no change to the role. Any other
+    byte, a counter that went back, or an enrolment without the two extra fields keeps the exact-byte rule."""
+    exact,core,version=config_fingerprint(path)
+    if exact==enrolled.get('config_sha256'):return True
+    was=enrolled.get('config_version')
+    return (bool(enrolled.get('config_core_sha256')) and core==enrolled['config_core_sha256']
+            and type(was) is int and type(version) is int and version>was)
+
+
 def role_config(registry, role):
     if registry.get('scope')!='device' or role not in ROLES:
         raise RuntimeErrorSafe('Select an enrolled company work-Mac profile.')
     selected=registry['profiles'][role]
     file=Path(registry['hermes_home'])/'profiles'/role/'config.yaml'
-    if hashlib.sha256(file.read_bytes()).hexdigest()!=selected['config_sha256']:
+    if not config_unchanged(file,selected):
         raise RuntimeErrorSafe('Profile configuration changed; refresh routing before running work.')
     if selected['provider'] not in {'local','server1','z1'} or selected['context']<65536:
         raise RuntimeErrorSafe('Hermes requires an approved full-context company route.')
@@ -155,9 +177,15 @@ def check_graph(context,issue,finishing=False):
         wait_for_graph_dependency(context,dep)
 
 
+# After its native Done a worker still makes one closing model turn before it exits. That took 3 to 26 seconds on a
+# responsive model server and 64 seconds on a slow one (2026-12-03, every turn of that session took 39 to 79 seconds),
+# and a role's model request may take 120 seconds before it times out. The wait covers one such turn and the exit.
+PREDECESSOR_WAIT_SECONDS=180
+
+
 def wait_for_graph_dependency(context,dep):
     """Native Done precedes CLI exit. Do not start a second writer in that gap."""
-    state=Path(context['state']);deadline=time.monotonic()+20
+    state=Path(context['state']);deadline=time.monotonic()+PREDECESSOR_WAIT_SECONDS
     path=state/'paperclip-leases'/(dep['id']+'.json')
     while True:
         if not path.exists():raise RuntimeErrorSafe('A dependency has no verified worker receipt; reconcile it before continuing.')

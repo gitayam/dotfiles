@@ -13,7 +13,8 @@ import copy
 import io
 import sqlite3
 from contextlib import closing
-from setup_work_paperclip import validate_routing
+from setup_work_paperclip import validate_routing,config_fingerprint as setup_fingerprint,keep_enrolment
+from audit_work_paperclip import config_fingerprint as audit_fingerprint,config_unchanged as audit_unchanged
 from setup_work_hermes import hermes_config
 import work_paperclip_graph as intake
 
@@ -52,6 +53,28 @@ class Protocol(unittest.TestCase):
         with patch.object(runtime,'load_registry',return_value=self.registry),patch.object(runtime,'api',side_effect=api):
             return runtime.callback(self.context,action,str(self.message))
 
+    def test_a_forward_counter_migration_keeps_the_role_and_any_other_change_refuses_it(self):
+        f=Path(self.registry['hermes_home'])/'profiles/zf-planner/config.yaml';f.write_text('model: m\n_config_version: 54\nagent:\n  max_turns: 24\n')
+        pin=self.registry['profiles']['zf-planner'];pin.update(zip(('config_sha256','config_core_sha256','config_version'),setup_fingerprint(f)))
+        enrolled=dict(pin);self.assertEqual(runtime.role_config(self.registry,'zf-planner')['model'],'glm-5.3-flash')
+        f.write_text(f.read_text().replace('_config_version: 54','_config_version: 56'))
+        self.assertEqual(runtime.role_config(self.registry,'zf-planner')['model'],'glm-5.3-flash')
+        self.assertEqual(len({runtime.config_fingerprint(f),setup_fingerprint(f),audit_fingerprint(f)}),1,'launcher, setup and audit must read a role config alike')
+        self.assertTrue(audit_unchanged(f,pin))
+        fresh={'zf-planner':dict(pin,**dict(zip(('config_sha256','config_core_sha256','config_version'),setup_fingerprint(f))))}
+        self.assertNotEqual(fresh['zf-planner'],enrolled)
+        self.assertEqual(keep_enrolment(fresh,{'profiles':{'zf-planner':enrolled}},self.registry['hermes_home'])['zf-planner'],enrolled,'a refresh after a migration must keep the accepted fingerprints')
+        f.write_text(f.read_text().replace('_config_version: 56','_config_version: 53'))
+        with self.assertRaises(runtime.RuntimeErrorSafe):runtime.role_config(self.registry,'zf-planner')
+        f.write_text('model: m\n_config_version: 56\nagent:\n  max_turns: 99\n')
+        with self.assertRaises(runtime.RuntimeErrorSafe):runtime.role_config(self.registry,'zf-planner')
+        changed={'zf-planner':dict(pin,**dict(zip(('config_sha256','config_core_sha256','config_version'),setup_fingerprint(f))))}
+        self.assertNotEqual(keep_enrolment(changed,{'profiles':{'zf-planner':enrolled}},self.registry['hermes_home'])['zf-planner'],enrolled)
+    def test_an_enrolment_without_the_counter_fields_refuses_a_moved_counter(self):
+        f=Path(self.registry['hermes_home'])/'profiles/zf-planner/config.yaml';f.write_text('_config_version: 54\nmodel: m\n')
+        self.registry['profiles']['zf-planner']['config_sha256']=hashlib.sha256(f.read_bytes()).hexdigest()
+        runtime.role_config(self.registry,'zf-planner');f.write_text('_config_version: 56\nmodel: m\n')
+        with self.assertRaises(runtime.RuntimeErrorSafe):runtime.role_config(self.registry,'zf-planner')
     def test_native_arguments_keep_route_and_approval_policy(self):
         command,removed=runtime.build_command(self.registry,'zf-planner',['chat','-q','synthetic','-m','auto','--yolo','--source','tool'])
         self.assertTrue(removed);self.assertNotIn('--yolo',command);self.assertIn('--oneshot',command)
@@ -245,6 +268,25 @@ class Protocol(unittest.TestCase):
         runtime.atomic_json(Path(self.registry['state'])/'paperclip-runs/previous/process-result.json',result)
         with patch.object(runtime,'api',return_value=native),self.assertRaisesRegex(runtime.RuntimeErrorSafe,'termination receipt'):
             runtime.wait_for_graph_dependency(self.data,dep)
+
+    def test_a_predecessor_that_closes_slowly_is_waited_for_and_one_that_never_closes_is_refused(self):
+        dep={'id':'child','companyId':'company','status':'done','assigneeAgentId':'zf-developer-agent'}
+        lease=Path(self.registry['state'])/'paperclip-leases/child.json'
+        result={'child_reaped':True,'process_group_absent':True,'interrupted':False,
+          'hermes_termination':{'ended_at':123,'children_terminal':True,'cwd':str(self.work)}}
+        runtime.atomic_json(Path(self.registry['state'])/'paperclip-runs/previous/process-result.json',result)
+        native={'status':'succeeded','exitCode':0,'companyId':'company','agentId':'zf-developer-agent','contextSnapshot':{'issueId':'child'}}
+        self.assertGreater(runtime.PREDECESSOR_WAIT_SECONDS,120,'one closing model turn may take the full request timeout')
+        for closes_after,accepted in [(64,True),(runtime.PREDECESSOR_WAIT_SECONDS-1,True),(None,False)]:
+            runtime.atomic_json(lease,{'state':'running','run_id':'previous'});clock=[1000.0]
+            def tick(seconds):
+                clock[0]+=seconds
+                if closes_after is not None and clock[0]-1000.0>=closes_after:runtime.atomic_json(lease,{'state':'exited','run_id':'previous'})
+            with patch.object(runtime.time,'monotonic',side_effect=lambda:clock[0]),patch.object(runtime.time,'sleep',side_effect=tick),patch.object(runtime,'api',return_value=native):
+                if accepted:runtime.wait_for_graph_dependency(self.data,dep)
+                else:
+                    with self.assertRaisesRegex(runtime.RuntimeErrorSafe,'still closing'):runtime.wait_for_graph_dependency(self.data,dep)
+                    self.assertGreaterEqual(clock[0]-1000.0,runtime.PREDECESSOR_WAIT_SECONDS)
 
     def test_delegated_children_cannot_finish_parent_issue(self):
         with patch.dict('os.environ',{'HERMES_DELEGATED_CHILD_CONTEXT':'1'}),self.assertRaisesRegex(runtime.RuntimeErrorSafe,'children'):

@@ -153,6 +153,82 @@ providers are excluded from this profile's toolsets. Memory/skill write approval
 stay on; board intake and dispatch are enabled with a ten-second tick and bounded
 worker concurrency.
 
+### Computer use on the work Mac
+
+The `computer_use` toolset is on for the root profile and the three roles
+(`setup_work_hermes.py`). After the Desktop app updates Hermes, run `hermes-setup`
+(report only) with the managed launcher first on `PATH`: it checks the driver, the
+`/Applications/CuaDriver.app` link the driver's shared daemon starts from, and the two
+macOS grants. `hermes-setup --apply` repoints the link and changes nothing the company
+installer owns: on a work-only device it leaves vision and providers alone. The roles'
+model reads no images and their runs are unattended, so desktop work belongs in an
+attended session of the root profile. Use, checks and a fix per symptom:
+[hermes-computer-use.md](hermes-computer-use.md).
+
+### Faults that look healthy, and the job that repairs two of them
+
+Some faults leave every status green and stop the work. Two have been seen on
+a work Mac, each silent until someone needed the thing:
+
+- **The Paperclip service on a removed program file.** Homebrew upgraded Node
+  and removed the build the service had been started from. The service went
+  on answering its health endpoint for about thirty hours, the audit passed,
+  and every run it was asked to start failed at once (`spawn … ENOENT`). The
+  audit now reads the program file of the process listening on the service's
+  port and fails `service_runtime_present` when that file is gone; its report
+  carries the path under `service.runtime`. A removed file keeps its old name
+  in the system's listing, which is what makes this readable.
+- **The computer-use driver link.** See "Computer use on the work Mac".
+
+`python3 scripts/heal_work_stack.py` reports both and changes nothing. With
+`--apply` it restarts the Paperclip service when its program file is gone
+**and no run is live in any company on the instance**, and repoints
+`/Applications/CuaDriver.app` at the driver Hermes selected (a real app there
+is left alone). Each repair is tried at most once in thirty minutes; a restart
+that did not help is left for a person. It touches no model, task, profile,
+gateway or configuration, and exits 1 while a fault remains.
+
+```sh
+python3 scripts/heal_work_stack.py                 # what it finds, and what it would do
+python3 scripts/setup_work_heal.py                 # inspect the dry run of the scheduled job
+python3 scripts/setup_work_heal.py --apply         # every ten minutes, as io.zenithflow.stack-heal
+python3 scripts/setup_work_heal.py --remove --apply
+```
+
+The job writes `~/zenithflow/.workstation/monitor/heal-latest.json` on every
+run and one line to `logs/stack-heal.log` only when it found something. The
+five-minute audit stays read-only; the repair is a separate job so that either
+can be removed without the other.
+
+Like the monitor, the job runs copies in `~/zenithflow/.workstation/lib/`
+(`heal_work_stack.py` and the audit module it imports), never a file of a
+checkout. Run `setup_work_heal.py --apply` again after a merge that changes
+either; with the job loaded this replaces the copies only. A job installed
+before December 3, 2026 names the checkout's file: remove it
+(`--remove --apply`) and install it again.
+
+The service repair has run for real once. On December 3, 2026 at 22:23 an
+old Homebrew `hermes-agent` formula was uninstalled, and Homebrew removed its
+unused dependencies with it. Node was one of them: it had only ever been
+installed as that formula's dependency, and the Paperclip service ran on it.
+The service kept answering its health endpoint. Node was installed again by
+name a minute later and landed in a new folder (`26.14.0_1`), so the running
+process still named a removed file. The job's next run, at 22:27, found no run
+live in either company, restarted the service and logged
+`service_runtime_removed repaired`; the audit read the new program file as
+present. Two things follow for a Mac that runs a service on a Homebrew program:
+
+- Install that program by name (`brew install node`), so it is not somebody
+  else's dependency. `brew list --installed-on-request` shows which are.
+- Before `brew uninstall`, set `HOMEBREW_NO_AUTOREMOVE=1` and read
+  `brew autoremove --dry-run`. An upgrade still replaces the folder a running
+  service was started from; the job is what covers that.
+
+What it does not repair, on purpose: a runtime that updated itself (the
+acceptance has to be repeated by a person), a role whose settings changed, a
+card that waits for an answer or ran out of steps, and anything that would
+need a restart with work in flight.
+
 ### Remote fallback setup and task ownership
 
 `hermes fallback add` is interactive. The installed CLI accepts structured JSON
@@ -244,6 +320,18 @@ a model benchmark.
   percentile of 11 or 12, against limits of 16 (24 for a planner whose explicit
   value was kept). Write a contract for about 7 to 11 steps. A card that needs
   more than the limit cannot finish however often it is retried.
+- **The number the card states.** Where a card tells its worker a budget ("You
+  have 24 model steps at most"), the report sets that number against the limit
+  of the role that ran it and counts the runs where it was equal, below and
+  above. On one board a wave of five planner cards said 40, the builder's
+  limit, to a role allowed 24: two of the five stopped at 24, one with five
+  of its seven sections written and one with its file complete and no step
+  left to close the card, against one of 109 planner runs told the right
+  number. Five runs are too few for a rate; the cause is in the text. Read each role's limit
+  from the report ("limit 24") when writing a contract, not from memory or
+  from another role's contract. A number below the limit is counted and not
+  flagged. The limit compared is the profile's today, so give the report a
+  window that starts after the last change of limits.
 - **Waiting.** With two workers in total and one per profile, a card with no
   parent waited a median of 6 minutes and a 90th percentile of 23; a run took a
   median of 2.5 minutes. Spread a wave across the profiles. After the limits
@@ -362,8 +450,9 @@ worker stayed inside its contract; it does not accept what the worker wrote.
 `scripts/report_work_blocks.py` says why each open card is open, read-only and
 with ids and counts only: it waits for a person (and whether a person has
 commented since the block, because a comment does not release a card), it ran out
-of steps, it failed another way, or it waits behind another card, whose root is
-named. It also splits waiting time by what else was running: a card of the same
+of steps (with the number of steps the card states beside the role's limit,
+when the card states one), it failed another way, or it waits behind another
+card, whose root is named. It also splits waiting time by what else was running: a card of the same
 role, the total limit, or nothing. On one board that read 68% and 27% before the
 limits were raised.
 
@@ -403,7 +492,10 @@ That input survives a refresh and changes the root configuration only, which is
 the one the dispatcher reads on every tick, so no restart is needed. The three
 role profiles deliberately keep `auto_decompose` on whatever it says: the
 Paperclip qualification pins a hash of each role's `config.yaml`, and a role
-configuration that never changes leaves that qualification untouched. Only that file is pinned for
+configuration that never changes leaves that qualification untouched (Hermes
+moving its own `_config_version` counter forward during an update is not a
+change; see "Native profile metadata migrations" in
+[company-paperclip.md](company-paperclip.md)). Only that file is pinned for
 a role: its prompt (`SOUL.md`) and its skills are not hashed, so the role prompt
 and skill text can change on any refresh. The role prompt names the personal
 repositories and the repository map with each checkout's `DIRECTION.md`,
