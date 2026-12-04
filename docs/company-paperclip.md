@@ -300,10 +300,83 @@ requested". Only the planner is told where: in both graphs of December 3 the
 developer and the reviewer wrote beside the plan, and the developer said so in
 its evidence. The helper stays the unchanged one. The file is pinned, so the
 change is a refresh that keeps the registry unqualified, and the battery
-follows it. The analysis graph, the cancellation fixture, the graph through normal
-intake and the repeat were not run. Kanban dispatch does not depend on any of
-this: a developer card and a reviewer card completed on 0.23.6 in 30 and 76
-seconds.
+follows it.
+
+The battery again, that night from 22:36 with the sentence installed, the board
+idle and no other run live: **the pilot step passed and the final step did
+not, so the path is still not accepted.**
+
+- Pilot coding graph: accepted by the unchanged helper. One run a phase, the
+  frozen oracle, and all five files at the names the request gave, in the
+  worktree root.
+- Analysis graph: accepted by both unchanged helpers, with its two model-only
+  children overlapping and the installed skill loaded.
+- Cancellation: accepted. The run was cancelled while its tool was alive, the
+  tool's process was gone and no late marker appeared.
+- The pilot step of the receipt writer passed on those four receipts (seven
+  native runs) and turned general intake on for the last graph.
+- The coding graph through normal intake did its work: one run a phase, the
+  oracle passed, the five files at the requested names. The unchanged helper
+  rejected it at the approval run, whose native record had no exit code.
+  **Paperclip had finalized that run itself and interrupted its worker 75
+  seconds after the task was marked done**, while the worker was in its
+  closing model call. See "A run that says nothing for five minutes" below.
+- The repeat of the finished request started nothing, but it is the repeat of
+  a graph that was not accepted, and is kept under another name.
+
+The registry was put back to unqualified after the final step failed: the pilot
+step opens general intake only so that the last graph can use it. The pilot
+receipt is kept; running the pilot step again restores it in one command.
+
+Every worker that night took 49 to 83 seconds to exit after marking its phase
+done, the developer and the reviewer included. A session starts at about 15
+thousand input tokens and reaches 50 to 90 thousand by its last calls, from
+what the worker reads. On the shared model server a call of that size took
+about 3 seconds in some sessions and about a minute in others, the same day
+and the same roles, which is what a server that sometimes has the
+conversation's beginning ready and sometimes does not would show; the server
+was not asked. The closing call is one such call. The 180 second wait covered every one of them.
+
+Kanban dispatch does not depend on any of this: a developer card and a
+reviewer card completed on 0.23.6 in 30 and 76 seconds.
+
+#### A run that says nothing for five minutes
+
+Paperclip 2026.1106.0 scans its running runs for output. A run with no output
+for five minutes is a candidate (`ACTIVE_RUN_OUTPUT_SUSPICION_THRESHOLD_MS` in
+the server's recovery service), and when the task that run was working on is
+already resolved by that same run, the server finalizes the run as succeeded
+and stops its process (`modules/active-run-watchdog`, "Source-resolved
+watchdog fold finalized stale active run"). The native record then shows
+`succeeded` with no exit code.
+
+The launcher passes a worker's output through as it arrives, and a Hermes
+worker in `chat -q` prints only at its end. So every run longer than five
+minutes is silent to the server from its start, and its last minute, between
+Done and exit, is open to the scan. All eleven counted runs of that night
+lasted five minutes or more. Ten exited before a scan found them, 5 to 71
+seconds after their Done; the eleventh took 83 and was stopped at 75. How often
+the scan runs was not measured. On November 28 a whole graph took about four
+minutes.
+
+What it costs depends on the phase. The evidence is written and the task done
+before the interrupt, so nothing of the phase is lost. But the launcher records
+an interrupted worker as a lease in state `unknown`, and the next phase refuses
+to start beside an unknown lease. For the approval, the last phase, nothing
+follows. A plan, develop or review run stopped this way would stop its graph
+for an operator. That has not been seen; it is what the code says.
+
+Open, and the owner's to choose, because either changes the launcher and so
+needs the battery again:
+
+- the launcher writes a line to its error stream every minute or two while the
+  worker runs, so that no run is silent; or
+- the launcher ends the worker once its Done has been accepted, so that there
+  is no closing call to wait for (this also removes the wait the 180 seconds
+  cover, and one large model call a phase).
+
+Neither is built. A smaller instruction set for workers shortens every call
+and is separate from both.
 
 `update_all` (the app upgrade command in `shared/zsh/.zsh_apps`) does not
 update the stack. Since November 28 it ends with `stack_update_notice`, which
