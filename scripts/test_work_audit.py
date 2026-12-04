@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from audit_work_paperclip import collect,digest,config_fingerprint,service_health,write_report,board_health,hermes_runtime,job_health
+from audit_work_paperclip import collect,digest,config_fingerprint,service_health,write_report,board_health,hermes_runtime,job_health,launcher_health,SERVICE_LABEL
 from setup_work_monitor import monitor_plist,check_owned,install_scripts,MARKER,SCRIPTS
 
 OLD='a'*40;NEW='b'*40
@@ -221,6 +221,27 @@ class Audit(unittest.TestCase):
         self.job(agents,'ours.audit',['/usr/bin/python3',str(self.root/'lib/removed.py')])
         r=read();self.assertFalse(r['checks']['jobs_run_installed_scripts'])
         self.assertEqual(r['jobs']['ours.audit'][0]['present'],False)
+    def test_a_service_launcher_that_names_one_installed_version_fails_before_the_upgrade_that_removes_it(self):
+        agents=self.root/'LaunchAgents';agents.mkdir();shim=self.root/'bin/paperclipai'
+        def read():return launcher_health({'checks':{'earlier':True},'all_pass':True,'scope':'s'},agents)
+        # No such job on this machine: nothing to judge.
+        r=read();self.assertNotIn('service_launcher_unversioned',r['checks']);self.assertTrue(r['all_pass'])
+        self.job(agents,SERVICE_LABEL,[str(shim),'run','--instance','default'])
+        stable="#!/bin/sh\nexport PATH='/opt/homebrew/opt/node/bin':\"$PATH\"\nexec '/opt/homebrew/opt/node/bin/node' '/home/.paperclip/cli/current/node_modules/paperclipai/dist/index.js' \"$@\"\n"
+        shim.write_text(stable)
+        r=read();self.assertTrue(r['checks']['service_launcher_unversioned']);self.assertTrue(r['all_pass'])
+        self.assertEqual(r['launcher'],{'job':SERVICE_LABEL,'program':str(shim),'present':True,'versioned_paths':[]})
+        # What the managed updater wrote on 2026-12-04: the interpreter's resolved path, one version of the formula.
+        shim.write_text(stable.replace('/opt/homebrew/opt/node/bin','/opt/homebrew/Cellar/node/26.14.0_1/bin'))
+        r=read();self.assertFalse(r['checks']['service_launcher_unversioned']);self.assertFalse(r['all_pass'])
+        self.assertEqual(r['launcher']['versioned_paths'],['/opt/homebrew/Cellar/node/26.14.0_1/bin','/opt/homebrew/Cellar/node/26.14.0_1/bin/node'])
+        # The job itself may name the version, with no shim between.
+        shim.write_text(stable);self.job(agents,SERVICE_LABEL,['/usr/local/Cellar/node/26.14.0/bin/node','/srv/index.js'])
+        self.assertFalse(read()['checks']['service_launcher_unversioned'])
+        # A compiled launcher is not read as text, and a launcher that is gone is reported, not guessed at.
+        self.job(agents,SERVICE_LABEL,[str(shim)]);shim.write_bytes(b'\xcf\xfa\xed\xfe /opt/homebrew/Cellar/x/1/bin')
+        self.assertTrue(read()['checks']['service_launcher_unversioned'])
+        shim.unlink();r=read();self.assertTrue(r['checks']['service_launcher_unversioned']);self.assertFalse(r['launcher']['present'])
     def test_the_monitor_s_copy_is_written_only_on_apply_and_runs_with_no_checkout_beside_it(self):
         state=self.root/'state';state.mkdir()
         self.assertEqual(install_scripts(state,SCRIPTS,False),state/'lib');self.assertFalse((state/'lib').exists())

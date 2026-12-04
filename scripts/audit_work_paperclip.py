@@ -205,6 +205,35 @@ def service_health(state, report, api=None, runtime=None):
     return report
 
 
+SERVICE_LABEL='ing.paperclip.paperclipai'
+# A path that names one installed version of a Homebrew formula or cask. The next upgrade of it removes the folder.
+VERSIONED_PATH=re.compile(r"[^\s'\":=]*/(?:Cellar|Caskroom)/[^/\s'\"]+/[^/\s'\"]+(?:/[^\s'\"]*)?")
+
+
+def launcher_health(report, agents=None, label=SERVICE_LABEL):
+    """What the service's launchd job starts, and whether that names a version folder an upgrade will remove.
+
+    The managed updater rewrites its launcher with the resolved path of the interpreter that ran it, so an update
+    run through a stable link leaves a launcher that names one version. `service_runtime_present` sees the loss
+    only afterwards, and the restart that repairs a removed program file cannot work through such a launcher."""
+    plist=(Path(agents) if agents else Path.home()/'Library/LaunchAgents')/(label+'.plist')
+    try:job=plistlib.loads(plist.read_bytes())
+    except (OSError,ValueError,plistlib.InvalidFileException):return report
+    arguments=[str(a) for a in (job.get('ProgramArguments') or [])] if isinstance(job,dict) else []
+    if not arguments:return report
+    launcher=Path(arguments[0]);texts=[' '.join(arguments)]
+    try:
+        raw=launcher.read_bytes()[:65536]
+        if raw.startswith(b'#!'):texts.append(raw.decode(errors='replace'))
+    except OSError:pass
+    versioned=sorted({m.group(0) for text in texts for m in VERSIONED_PATH.finditer(text)})
+    report['checks']['service_launcher_unversioned']=not versioned
+    report['launcher']={'job':label,'program':str(launcher),'present':launcher.is_file(),'versioned_paths':versioned}
+    report['all_pass']=all(report['checks'].values())
+    report['scope']+='; whether what the service job starts names a version folder that an upgrade removes'
+    return report
+
+
 def job_health(state, report, agents=None):
     """Say which script each scheduled job of this setup runs, and whether it is an installed copy that exists.
 
@@ -276,7 +305,7 @@ def main():
     a=p.parse_args()
     try:
         report=collect(a.state)
-        if a.health:service_health(a.state,report);job_health(a.state,report)
+        if a.health:service_health(a.state,report);job_health(a.state,report);launcher_health(report)
         if a.board:report['boards']=[board_health(a.state,b) for b in a.board]
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
         report={'observed_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'all_pass':False,

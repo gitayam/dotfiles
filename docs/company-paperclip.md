@@ -2,7 +2,8 @@
 
 Paperclip can orchestrate the existing Hermes planner, developer and reviewer,
 including their models, memory, skills and native children. The previous setup
-had enrolled only Claude Code agents. Installed Paperclip 2026.1106.0 includes
+had enrolled only Claude Code agents. Paperclip (2026.1106.0 when this was set
+up, 2026.1202.0 since December 4, 2026) includes
 both `hermes_local` and `hermes_gateway`; this workstation uses `hermes_local`
 with a narrow profile-pinning launcher. Existing Claude agents remain available.
 
@@ -58,15 +59,19 @@ Desktop app installed 0.23.4 on November 25, which stood unaccepted for three
 days; on November 28 the operator updated to 0.23.5 with the board idle and
 repeated the acceptance on it the same hour, and the receipt names that
 revision. The Desktop app installed 0.23.6 on December 3; the acceptance run
-that day did not pass and the Paperclip path has been unqualified since. Read the installed version from the audit's `hermes` entry, not from
-this paragraph; see "Repeating the acceptance after a runtime update". Paperclip 2026.1117.0 is newer than the accepted 2026.1106.0 runtime.
-Its [release notes](https://github.com/paperclipai/paperclip/releases/tag/v2026.1117.0)
-change child workspace and rollback contracts. Keep the qualified runtime until
-a separate canary and backup/restore test accept the replacement. The isolated
-new-version diagnostics passed actual Hermes hello probes but stayed in managed
-verification with work queued, so the upgrade was not accepted. Workspace
-transfer and production migration remain unqualified; the cause is not yet
-isolated between launcher compatibility and the newer lifecycle.
+that day did not pass, and 0.23.6 was accepted on December 4, once the
+launcher kept its runs from going silent. Read the installed version from the
+audit's `hermes` entry, not from this paragraph; see "Repeating the acceptance
+after a runtime update".
+
+Paperclip ran 2026.1106.0 until December 4, 2026. 2026.1117.0 was never
+accepted: an isolated candidate passed actual Hermes hello probes and stayed
+in managed verification with work queued, and the cause was not isolated
+between launcher compatibility and the newer lifecycle. 2026.1202.0 went
+through an isolated canary, a restore test of the backup and the whole battery
+on December 4 and has been the accepted version since; see "Updating
+Paperclip" below. The audit's `paperclip_version` and `latest_stable` entries
+say what is installed and what is published.
 
 ```sh
 python3 scripts/audit_work_paperclip.py --check-releases
@@ -77,6 +82,74 @@ profile fingerprints, native agent bindings, timers and run limits; the optional
 release lookup reads official GitHub metadata. Matching files do not replace
 real model/artifact/cancellation acceptance. An idle company queue is not
 permission to restart a service used by another company or gateway session.
+
+### Updating Paperclip
+
+What was done for 2026.1202.0 on December 4, 2026, in the order that worked.
+The managed store (`paperclipai install`, `update`, `--rollback`) keeps each
+version under `~/.paperclip/cli/installs/` and points `current` at one.
+
+1. **Read the release notes of every version between.** For 2026.1202.0, what
+   touched this setup: 125 migrations (run the duplicate sign-in accounts
+   query its upgrade guide gives before them); agent processes lose implicit
+   board access in `local_trusted` mode (the launcher already sends each run's
+   own credential, and on macOS the server cannot identify the calling process
+   and says so in a warning); a new sweep and automatic continuation for
+   interrupted tasks. The Hermes adapter's `execute.js` is byte-identical and
+   the silence scan differs only in batching.
+2. **A canary beside the live instance.** Install the version into a scratch
+   home with the same managed installer (`HOME=<scratch> paperclipai install
+   --version X`, with `npm_config_ignore_scripts=true` and
+   `npm_config_before=<date>` in its environment, then embedded PostgreSQL's
+   symlink step by hand). From an empty git repository,
+   `paperclipai worktree init --from-data-dir ~/.paperclip --from-instance
+   default --seed-mode full --home <scratch> --server-port … --db-port …`
+   makes an isolated instance from a snapshot of the live database, applies
+   the pending migrations to the copy and quarantines anything that could run.
+   Two things about the packaged CLI: it looks for the migrations beside
+   itself (link `@paperclipai/db/dist/migrations` into `paperclipai/dist/`),
+   and `run` refuses when the install and the instance are under different
+   homes. Compare the copy with live table by table (the full seed leaves two
+   key tables out on purpose) and the role agents through both APIs.
+   **What it cannot show: a run.** A worktree instance suppresses heartbeat
+   scheduling, so the lifecycle is first seen on the live instance. It also
+   copies the instance's key files and signing secrets into the scratch
+   folder: remove them afterwards.
+3. **Backup, and a restore of that backup.** `paperclipai db:backup --dir …`,
+   then restore the file into a scratch database on the canary's server with
+   the *installed* version's restore code (`runDatabaseRestore` in
+   `@paperclipai/db/dist/backup-lib.js`) and compare tables and rows with
+   live. On December 4: 302 tables and 8,152 rows, equal table by table.
+4. **Stop, update, start.** With no run live in any company:
+   `launchctl bootout` the service, copy the stopped database folder, then
+   `paperclipai update --version X --no-backup` with the two npm settings.
+   The updater would otherwise restart a running service itself, before the
+   symlink step that a script-free install still owes. Run that step, then
+   read `~/.local/bin/paperclipai`: **the updater rewrites it with the
+   resolved path of the interpreter that ran it**, which under Homebrew is one
+   version's folder: the kind of path whose removal left the service unable
+   to start a run for thirty hours earlier that week. Put the stable path back (`/opt/homebrew/opt/node/bin`);
+   the audit fails `service_launcher_unversioned` while a version folder is
+   named. `launchctl bootstrap` the job. Off a terminal the server applies the
+   pending migrations at boot. Two minutes of downtime.
+5. **Afterwards.** The audit fails `native_stage_sha256` and nothing else: the
+   pinned scheduler file changed with the version. The refresh pins the new
+   file and leaves the registry unqualified, and the battery follows.
+   `accept-intake.py` holds the hash of the stock scheduler file it was
+   written for and stops there after passing every other assertion: change
+   that one constant to the hash of the file in the published package
+   (`npm pack @paperclipai/server@X`, checked against the registry's
+   `dist.shasum`), keep the unchanged helper beside it, and say so in the
+   receipt. The source review of November 18 was of 2026.1106.0 and is not
+   carried to a later version.
+6. **Rollback.** `paperclipai update --rollback` points `current` at the
+   previous payload and does not reverse migrations. With the service
+   stopped, restore the backup of step 3 or put the copied database folder
+   back, restore the registry that was qualified on the old version, and
+   start the job.
+
+Not exercised on 2026.1202.0: a server restart with a run live, the automatic
+continuation of an interrupted task, and a run of five minutes or more.
 
 ### Native profile metadata migrations
 
@@ -340,6 +413,26 @@ was not asked. The closing call is one such call. The 180 second wait covered ev
 Kanban dispatch does not depend on any of this: a developer card and a
 reviewer card completed on 0.23.6 in 30 and 76 seconds.
 
+December 4, with the liveness line installed (see the next section): the
+battery passed whole, twice, every helper at its first attempt and no attempt
+set aside.
+
+- On Paperclip 2026.1106.0, from 16:03 with one card of another session on the
+  board at the start: 11 native runs succeeded and one was cancelled on
+  purpose, in seventeen minutes. A phase took 43 to 135 seconds and a worker
+  exited 3 to 6 seconds after its Done.
+- On Paperclip 2026.1202.0, from 16:25, a minute after the service came up
+  on it, with another session starting eleven cards on the board meanwhile:
+  again 11 succeeded and one cancelled, in twenty-five minutes. A phase took 56
+  to 223 seconds and a worker exited 4 to 10 seconds after its Done.
+
+The night before, the same phases took 303 to 711 seconds and a worker 49 to
+83 seconds to exit. The setup had not changed in between except for the line;
+the model server's speed had. That is also the limit of both runs: **no run
+lasted five minutes, so the stop the line prevents was not provoked.** What
+was seen is in the next section. On 2026.1202.0 the acceptance helper differs
+from the unchanged one in one constant; see "Updating Paperclip".
+
 #### A run that says nothing for five minutes
 
 Paperclip 2026.1106.0 scans its running runs for output. A run with no output
@@ -351,13 +444,16 @@ watchdog fold finalized stale active run"). The native record then shows
 `succeeded` with no exit code.
 
 The launcher passes a worker's output through as it arrives, and a Hermes
-worker in `chat -q` prints only at its end. So until December 4 every run longer than five
-minutes was silent to the server from its start, and its last minute, between
-Done and exit, was open to the scan. All eleven counted runs of that night
-lasted five minutes or more. Ten exited before a scan found them, 5 to 71
-seconds after their Done; the eleventh took 83 and was stopped at 75. How often
-the scan runs was not measured. On November 28 a whole graph took about four
-minutes.
+worker in `chat -q` prints at its start and at its end and little between.
+Read on December 4 from the logs the server kept of the eleven counted runs
+of that night: 68 to 114 stored chunks a run, and a longest stretch with none
+of 108 to 413 seconds, over 300 in two runs. (The first account here said a
+run was silent from its start; the logs say from its opening lines.) All
+eleven runs lasted five minutes or more. Ten exited before a scan found them,
+5 to 71 seconds after their Done, one of them after a stretch of 413 seconds;
+the eleventh had a stretch of 346 seconds, took 83 seconds to exit and was
+stopped at 75. How often the scan runs was not measured. On November 28 a
+whole graph took about four minutes.
 
 What it costs depends on the phase. The evidence is written and the task done
 before the interrupt, so nothing of the phase is lost. But the launcher records
@@ -390,6 +486,13 @@ unchanged:
 - The adapter takes the run's error message from error-stream lines holding
   "error", "exception", "traceback" or "failed", and reads a session, token
   counts and a cost out of both streams. The line holds none of those words.
+
+Measured on December 4 from the same logs, over the 24 runs of two batteries
+on two Paperclip versions: the line is stored, as ordinary output, in every
+run whose worker ran a minute or more, and the longest stretch with no stored
+output was 60 seconds or less in every run (the longest run was 223 seconds,
+with three lines). `liveness.py` in the acceptance folder prints this for any
+graph.
 
 What this gives up: the scan also exists to notice a worker that hangs, and a
 hung worker now keeps printing. The adapter's own timeout (`timeoutSec`, 900
