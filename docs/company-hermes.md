@@ -200,6 +200,13 @@ run and one line to `logs/stack-heal.log` only when it found something. The
 five-minute audit stays read-only; the repair is a separate job so that either
 can be removed without the other.
 
+Like the monitor, the job runs copies in `~/zenithflow/.workstation/lib/`
+(`heal_work_stack.py` and the audit module it imports), never a file of a
+checkout. Run `setup_work_heal.py --apply` again after a merge that changes
+either; with the job loaded this replaces the copies only. A job installed
+before December 3, 2026 names the checkout's file: remove it
+(`--remove --apply`) and install it again.
+
 What it does not repair, on purpose: a runtime that updated itself (the
 acceptance has to be repeated by a person), a role whose settings changed, a
 card that waits for an answer or ran out of steps, and anything that would

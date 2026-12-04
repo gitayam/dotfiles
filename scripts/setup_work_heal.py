@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Install, or with --remove take away, a macOS job that runs heal_work_stack.py --apply every ten minutes.
-Dry run by default. The job repairs two faults only and only as that script describes; read its report first."""
+Dry run by default. The job repairs two faults only and only as that script describes; read its report first.
+
+The job runs copies kept in the private state folder, never files of this checkout. Run this again after a merge
+that changes the repair script or the audit it imports; with the job loaded it replaces the copies only."""
 import argparse
 import json
 import os
@@ -10,10 +13,13 @@ import subprocess
 import sys
 
 from setup_work_hermes import write
+from setup_work_monitor import install_scripts
 
 LABEL='io.zenithflow.stack-heal'
 MARKER='Managed by dotfiles: idle-only company stack repair'
 INTERVAL=600
+# The repair script and the one module of this folder it imports.
+SCRIPTS=('heal_work_stack.py','audit_work_paperclip.py')
 
 
 def heal_plist(state, script, python):
@@ -49,14 +55,14 @@ def main():
             if loaded:subprocess.run(['launchctl','bootout',domain+'/'+LABEL],check=True)
             if target.exists():target.unlink()
         print(json.dumps({'applied':a.apply,'removed':a.apply and True,'was_loaded':loaded,'plist':str(target)}));return
-    script=Path(__file__).with_name('heal_work_stack.py')
-    content=plistlib.dumps(heal_plist(state,script,sys.executable))
+    content=plistlib.dumps(heal_plist(state,state/'lib'/SCRIPTS[0],sys.executable))
     changed=not target.exists() or target.read_bytes()!=content
     if loaded and changed:raise ValueError('The managed heal job is loaded with different settings; remove it (--remove --apply) before updating.')
+    install_scripts(state,SCRIPTS,a.apply)
     write(target,content,a.apply)
     if a.apply and not loaded:
         subprocess.run(['launchctl','bootstrap',domain,str(target)],check=True)
-    print(json.dumps({'applied':a.apply,'interval_seconds':INTERVAL,'report':str(state/'monitor/heal-latest.json'),'log':str(state/'logs/stack-heal.log'),
+    print(json.dumps({'applied':a.apply,'interval_seconds':INTERVAL,'report':str(state/'monitor/heal-latest.json'),'log':str(state/'logs/stack-heal.log'),'runs':str(state/'lib'/SCRIPTS[0]),
                      'scope':'Restarts the Paperclip service only when its program file was removed and no run is live on the instance; repoints the CuaDriver.app link. '
                              'One attempt per fault in 30 minutes. No models, tasks, profiles, gateway or configuration.'}))
 
