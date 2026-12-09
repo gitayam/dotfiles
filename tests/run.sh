@@ -1060,6 +1060,15 @@ echo "== Setup dry runs"
 # Every answer must map to a menu entry: "Invalid choice" means numbering drifted.
 no_prompts_after() { ! sed -n '/Preferences saved/,$p' "$1" | grep -qE '\(y/n\)|Enter your choice'; }
 no_invalid_choice() { ! grep -q 'Invalid choice' "$1"; }
+# explain_setup_log LOG: what a failing dry run did, so a CI log says why
+explain_setup_log() {
+  echo "first prompt after the questions:"
+  sed -n '/Preferences saved/,$p' "$1" | grep -m1 -E '\(y/n\)|Enter your choice' || echo "  (none)"
+  echo "invalid choices:"
+  grep -m5 'Invalid choice' "$1" || echo "  (none)"
+  echo "last 15 lines of the log:"
+  tail -n 15 "$1"
+}
 if [[ "$OS" == Darwin ]]; then
   # Answers: editors 9,10,11 plus None (12, dropped), Ghostty+herdr+Wave plus None (5,
   # dropped), all three
@@ -1073,18 +1082,48 @@ if [[ "$OS" == Darwin ]]; then
   empty_machine() {
     SETUP_BREW_PREFIX="" SETUP_APP_DIRS="$WORK/empty-machine" SECRETS_DIR="$WORK/empty-machine/secrets" "$@"
   }
+  # A Homebrew with nothing installed, and a PATH without the runner's tools, so the
+  # log is the same on a fresh CI runner and on a Mac that has these apps already.
+  # install_cask still looks in /Applications itself, so a cask may be reported as
+  # already installed instead of queued; installed_cask accepts either.
+  mkdir -p "$WORK/empty-brew-bin"
+  cat > "$WORK/empty-brew-bin/brew" <<FAKE
+#!/bin/sh
+case "\$1" in
+  list) exit 1 ;;
+  info) printf '{"casks":[{"token":"%s","artifacts":[{"app":["%s.app"],"target":"$WORK/empty-machine/%s.app"}]}]}\\n' "\$4" "\$4" "\$4" ;;
+esac
+exit 0
+FAKE
+  chmod +x "$WORK/empty-brew-bin/brew"
+  # cask_on_its_way LOG TOKEN: queued for the batch install, or already there
+  cask_on_its_way() { grep -qE "^Queued $2 for installation\.|^$2 is already installed" "$1"; }
   mac_dry() {
-    printf "$MAC_ANSWERS" | empty_machine env DRY_RUN=1 /bin/bash "$REPO/macos/initial_macos_setup.sh" > "$WORK/mac.log" 2>&1 &&
-      no_prompts_after "$WORK/mac.log" && no_invalid_choice "$WORK/mac.log" &&
-      grep -q "paperclipai@" "$WORK/mac.log" && grep -qE "gastown" "$WORK/mac.log" &&
-      grep -qE "ghostty" "$WORK/mac.log" && grep -qE "herdr" "$WORK/mac.log" &&
-      grep -qE 'brew install --cask wave$|^wave is already installed' "$WORK/mac.log" &&
-      grep -qE 'brew install fzf-tab$|^fzf-tab is already installed' "$WORK/mac.log" &&
-      grep -qE 'brew install zsh-autosuggestions$|^zsh-autosuggestions is already installed' "$WORK/mac.log" &&
-      grep -q "cline@" "$WORK/mac.log" && ! grep -qE "cask.* warp( |$)" "$WORK/mac.log" &&
-      grep -q "hermes-desktop" "$WORK/mac.log" && grep -q "openclaw@2026.11.6" "$WORK/mac.log" &&
-      grep -qE "zeroclaw" "$WORK/mac.log" && grep -q "zeroclaw quickstart" "$WORK/mac.log" &&
-      ! grep -q "No code editor" "$WORK/mac.log"
+    local log="$WORK/mac.log" status=0 why=()
+    printf "$MAC_ANSWERS" | empty_machine env PATH="$WORK/empty-brew-bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+      DRY_RUN=1 /bin/bash "$REPO/macos/initial_macos_setup.sh" > "$log" 2>&1 || status=$?
+    [[ $status -eq 0 ]] || why+=("the setup exited $status")
+    no_prompts_after "$log" || why+=("it asked a question after 'Preferences saved'")
+    no_invalid_choice "$log" || why+=("an answer hit 'Invalid choice' (the answers no longer line up)")
+    grep -q "paperclipai@" "$log" || why+=("no Paperclip install")
+    grep -q "brew install gastown$" "$log" || why+=("no Gas Town install")
+    cask_on_its_way "$log" ghostty || why+=("Ghostty neither queued nor installed")
+    grep -q "brew install herdr$" "$log" || why+=("no herdr install")
+    cask_on_its_way "$log" wave || why+=("Wave neither queued nor installed")
+    grep -q "brew install fzf-tab$" "$log" || why+=("no fzf-tab install")
+    grep -q "brew install zsh-autosuggestions$" "$log" || why+=("no zsh-autosuggestions install")
+    grep -q "cline@" "$log" || why+=("no Cline install")
+    ! grep -qE "^Queued warp |--cask.* warp( |$)" "$log" || why+=("Warp installed without being picked")
+    cask_on_its_way "$log" hermes-desktop || why+=("Hermes Desktop neither queued nor installed")
+    grep -q "brew install hermes-agent$" "$log" || why+=("no Hermes Agent install")
+    grep -q "openclaw@2026.11.6" "$log" || why+=("no pinned OpenClaw install")
+    grep -q "brew install zeroclaw$" "$log" || why+=("no ZeroClaw install")
+    grep -q "zeroclaw quickstart" "$log" || why+=("no ZeroClaw next step")
+    ! grep -q "No code editor" "$log" || why+=("the editor picks were dropped")
+    [[ ${#why[@]} -eq 0 ]] && return 0
+    printf 'failed: %s\n' "${why[@]}"
+    explain_setup_log "$log"
+    return 1
   }
   check "macOS setup dry run: exits 0, no prompts after the questions, personal agents local" mac_dry
   mac_dry_no_brew() {
