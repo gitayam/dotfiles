@@ -13,11 +13,21 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def linked_skills(home):
+    """Names of shared skills whose installed directory is a symlink."""
+    return sorted(p.name for p in (ROOT / "shared/skills").iterdir()
+                  if p.is_dir() and (home / ".claude/skills" / p.name).is_symlink())
+
+
 def assets(home):
     items = [(p, home / ".config/opencode" / p.relative_to(ROOT / "shared/opencode"))
              for p in sorted((ROOT / "shared/opencode").rglob("*")) if p.is_file()]
+    # A skill directory that is a link belongs to another checkout. Writing into it
+    # would replace that repository's files with these copies, so leave it alone.
+    linked = linked_skills(home)
     items += [(p, home / ".claude/skills" / p.relative_to(ROOT / "shared/skills"))
-              for p in sorted((ROOT / "shared/skills").rglob("*")) if p.is_file()]
+              for p in sorted((ROOT / "shared/skills").rglob("*"))
+              if p.is_file() and p.relative_to(ROOT / "shared/skills").parts[0] not in linked]
     items += [(ROOT / "shared/bin" / name, home / ".local/bin" / name)
               for name in ("cc-opencode", "oc-task")]
     return items
@@ -60,9 +70,11 @@ def install(home):
                 os.unlink(temporary)
         manifest.append({"target": str(target.relative_to(home)), "existed": existed,
                          "sha256": hashlib.sha256(data).hexdigest()})
-    receipt = {"backup": str(backup), "source_root": str(ROOT), "files": manifest}
+    receipt = {"backup": str(backup), "source_root": str(ROOT), "files": manifest,
+               "skipped_linked_skills": linked_skills(home)}
     (backup / "manifest.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    print(json.dumps({"backup": str(backup), "managed_files": len(manifest)}))
+    print(json.dumps({"backup": str(backup), "managed_files": len(manifest),
+                      "skipped_linked_skills": receipt["skipped_linked_skills"]}))
     return receipt
 
 

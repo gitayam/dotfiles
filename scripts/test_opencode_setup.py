@@ -78,6 +78,25 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(old.stat().st_mode & 0o777, 0o600)
             self.assertEqual((home / ".local/bin/oc-task").stat().st_mode & 0o777, 0o700)
 
+    def test_install_leaves_a_skill_linked_to_another_checkout_alone(self):
+        loader = importlib.machinery.SourceFileLoader("installer", str(ROOT / "scripts/install_opencode.py"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        installer = importlib.util.module_from_spec(spec)
+        loader.exec_module(installer)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            other = Path(tmp) / "other-checkout/agent-reliability"
+            other.mkdir(parents=True)
+            (other / "SKILL.md").write_text("maintained elsewhere")
+            (home / ".claude/skills").mkdir(parents=True)
+            (home / ".claude/skills/agent-reliability").symlink_to(other)
+            receipt = installer.install(home)
+            self.assertEqual((other / "SKILL.md").read_text(), "maintained elsewhere")
+            self.assertEqual(sorted(p.name for p in other.rglob("*")), ["SKILL.md"])
+            self.assertEqual(receipt["skipped_linked_skills"], ["agent-reliability"])
+            self.assertTrue((home / ".claude/skills/team-swarm/SKILL.md").is_file())
+            self.assertFalse(any("agent-reliability" in f["target"] for f in receipt["files"]))
+
     def fake_run(self, *, write=False, export=True, check=True):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

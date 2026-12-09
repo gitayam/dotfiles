@@ -1,6 +1,6 @@
 ---
 name: agent-reliability
-description: Design or audit coding-agent reliability experiments, acceptance checks, deadlines, retry policies and cost measurements. Use when evaluating agent infrastructure or interpreting empirical agent results.
+description: Benchmark and compare models or coding harnesses on coding tasks, and design or audit agent reliability experiments (acceptance checks, output budgets and token caps, deadlines, retries, cost). Use to plan or run a model test or eval, find earlier or unpublished runs, rerun cut-off attempts, interpret results, and publish them (corpus, wiki, every skill copy and routing after a run, a renamed route or a retired case).
 ---
 
 # Agent reliability
@@ -9,10 +9,16 @@ Separate process termination, tool completion, artifact correctness and accepted
 behavior. An exit-zero DONE without the requested file is a failure. Preserve raw
 attempts privately; publish redacted metadata and reproducible checks.
 
-Before interpreting the homelab study, read
-[the dated calibration](references/study-calibration.md). Historical rates are
-measurements of specific invocation profiles, task families, models and scorers.
-They are not default failure probabilities for today's agents.
+For direct API and orchestrated coding benchmarks, read
+[the benchmark runbook](references/coding-benchmarks.md).
+After a run, read [publishing results](references/publishing-results.md): it lists what
+to update (corpus, published guides, every installed copy of the affected skills, and
+routing) and the checks that show each one is done. `scripts/check_copies.py` shows
+which copy of a skill each harness loads and where the copies differ.
+
+When interpreting benchmarks, read [measurement and calibration](references/measurement.md).
+Historical rates describe particular invocation profiles, task families, models and
+scorers; they are not default failure probabilities for current agents.
 
 Use a deadline sized to the task/model and record deadline exceeded separately
 from a diagnosed hang. Quiet or buffered stdout does not prove a hang. Include
@@ -23,6 +29,20 @@ Use an independent executable oracle when available. Test the oracle with known
 correct and incorrect controls before inference. Do not execute generated code
 with operator credentials; use an appropriate credential-free validator boundary.
 Tool permissions and worktrees are not OS isolation.
+
+When counting a task board's outcomes, count a run as an attempt only when a worker
+started: a blocked row with no worker is a hold someone placed. Read the model from
+the worker's own session. When a run's own record names no session, look for a second
+record before assuming: a board that admits a session for every run names one for the
+failed runs too. Mark a model assumed only when there is neither; a profile default
+says what is configured today, not what ran. Measured rows that hold only completed
+runs read 100% by construction. Split by who wrote the task before
+splitting by role or model, do not compare a group of fewer than ten, and leave tasks
+that waited for a dependency out of waiting time. Reproduce a finding a second way
+before acting on it: a reader that sent keys as text, an auditor that split notes on
+semicolons and a contract whose example showed an old screen each produced a confident
+false failure. For repeated product walkthroughs, fix the personas and tasks before the
+first round so the score measures the product and not the tasks.
 
 Retry only after classifying failure and reconciling partial state. Retry-once
 can be cheaper than unconditional refinement when correctness is observable.
@@ -49,3 +69,4 @@ Treat provider refusals, rate limits, authentication, harness defects, validatio
 errors and deadlines as distinct outcomes. Preserve provider policy and user
 authorization when choosing another supported model; no universal refusal-free
 surface is established. Review model findings against original evidence.
+Read an engine's config behavior from its source before trusting either a guide or a first count. A 'completed' status never says the output is right.
