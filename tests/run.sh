@@ -128,6 +128,38 @@ if command -v zsh >/dev/null; then
     [[ -z "$out" ]] || { echo "$out"; return 1; }
   }
   check "re-sourcing .zshrc over old aliases is clean" resource_clean
+  wave_completion_scope() {
+    local shell_os="$1" data_home="$2" home prefix plugin
+    home=$(make_home "wave-completion-$shell_os-$data_home")
+    prefix="$home/brew"
+    if [[ "$shell_os" == darwin* ]]; then
+      plugin="$prefix/opt/fzf-tab/share/fzf-tab/fzf-tab.zsh"
+    elif [[ "$data_home" == custom ]]; then
+      data_home="$home/custom data"
+      plugin="$data_home/dotfiles/fzf-tab/fzf-tab.zsh"
+    else
+      plugin="$home/.local/share/dotfiles/fzf-tab/fzf-tab.zsh"
+    fi
+    mkdir -p "${plugin%/*}" "$home/bin"
+    printf '#!/bin/sh\nexit 0\n' > "$home/bin/fzf"
+    chmod +x "$home/bin/fzf"
+    printf 'print -r -- fzf-tab-loaded\nenable-fzf-tab() { :; }\n' > "$plugin"
+
+    local terminal out
+    for terminal in Apple_Terminal waveterm; do
+      out=$(env -i HOME="$home" HOMEBREW_PREFIX="$prefix" XDG_DATA_HOME="$data_home" \
+        PATH="$home/bin:/usr/bin:/bin" TERM=xterm TERM_PROGRAM="$terminal" \
+        zsh -f -i -c 'OSTYPE=$1; source ~/.zshrc; source ~/.zshrc' wave-test "$shell_os" </dev/null 2>&1) || return 1
+      if [[ "$terminal" == waveterm ]]; then
+        [[ "$out" == fzf-tab-loaded ]] || { echo "$out"; return 1; }
+      else
+        [[ -z "$out" ]] || { echo "$out"; return 1; }
+      fi
+    done
+  }
+  check "Wave zsh uses the Homebrew plugin path on macOS" wave_completion_scope darwin ''
+  check "Wave zsh uses the XDG plugin path on Linux" wave_completion_scope linux-gnu custom
+  check "Wave zsh falls back to the default Linux path for a relative XDG_DATA_HOME" wave_completion_scope linux-gnu relative
 fi
 bash_loads() {
   local f err=""
@@ -1024,24 +1056,87 @@ FAKE
 check "hermes board doctor: report changes nothing; apply reassigns orphans, cleans titles, unblocks answers; ambiguous roles go to a person" board_doctor
 
 echo "== Setup dry runs"
-# Everything the setup asks comes first; after "Preferences saved" nothing may prompt
+# Everything the setup asks comes first; after "Preferences saved" nothing may prompt.
+# Every answer must map to a menu entry: "Invalid choice" means numbering drifted.
 no_prompts_after() { ! sed -n '/Preferences saved/,$p' "$1" | grep -qE '\(y/n\)|Enter your choice'; }
+no_invalid_choice() { ! grep -q 'Invalid choice' "$1"; }
 if [[ "$OS" == Darwin ]]; then
+  # Answers: editors 9,10,11 plus None (12, dropped), Ghostty+herdr+Wave plus None (5,
+  # dropped), all three
+  # personal agents run locally, then defaults, Proton None (10), no settings
+  # (so no machine-dependent screen-lock/FileVault prompts), secrets, sync.
+  MAC_ANSWERS='9,10,11,12\n2,3,4,5\n1,2,3\n1\n6\n7\n10\n10\nn\n13\n5\nn\ny\ny\n'
   mac_dry() {
-    # 10,11: Paperclip and Gas Town
-    printf '10,11\n6\n7\n10\n9\nn\n13\n5\ny\nn\ny\ny\ny\n' | DRY_RUN=1 /bin/bash "$REPO/macos/initial_macos_setup.sh" > "$WORK/mac.log" 2>&1 &&
-      no_prompts_after "$WORK/mac.log" &&
-      grep -q "paperclipai@" "$WORK/mac.log" && grep -qE "gastown" "$WORK/mac.log"
+    printf "$MAC_ANSWERS" | DRY_RUN=1 /bin/bash "$REPO/macos/initial_macos_setup.sh" > "$WORK/mac.log" 2>&1 &&
+      no_prompts_after "$WORK/mac.log" && no_invalid_choice "$WORK/mac.log" &&
+      grep -q "paperclipai@" "$WORK/mac.log" && grep -qE "gastown" "$WORK/mac.log" &&
+      grep -qE "ghostty" "$WORK/mac.log" && grep -qE "herdr" "$WORK/mac.log" &&
+      grep -qE 'brew install --cask wave$|^wave is already installed' "$WORK/mac.log" &&
+      grep -qE 'brew install fzf-tab$|^fzf-tab is already installed' "$WORK/mac.log" &&
+      grep -qE 'brew install zsh-autosuggestions$|^zsh-autosuggestions is already installed' "$WORK/mac.log" &&
+      grep -q "cline@" "$WORK/mac.log" && ! grep -qE "cask.* warp( |$)" "$WORK/mac.log" &&
+      grep -q "hermes-desktop" "$WORK/mac.log" && grep -q "openclaw@2026.11.6" "$WORK/mac.log" &&
+      grep -qE "zeroclaw" "$WORK/mac.log" && grep -q "zeroclaw quickstart" "$WORK/mac.log" &&
+      ! grep -q "No code editor" "$WORK/mac.log"
   }
-  check "macOS setup dry run: exits 0, no prompts after the questions" mac_dry
+  check "macOS setup dry run: exits 0, no prompts after the questions, personal agents local" mac_dry
+  mac_dry_no_brew() {
+    # Without Homebrew a dry run must not download or run its installer
+    local fake="$WORK/no-brew-bin"; mkdir -p "$fake"
+    printf '#!/bin/sh\necho "$*" >> "%s/curl.log"\nexit 1\n' "$WORK" > "$fake/curl"; chmod +x "$fake/curl"
+    printf "$MAC_ANSWERS" | PATH="$fake:/usr/bin:/bin:/usr/sbin:/sbin" DRY_RUN=1 /bin/bash "$REPO/macos/initial_macos_setup.sh" > "$WORK/mac-nobrew.log" 2>&1 &&
+      grep -q "Would install Homebrew" "$WORK/mac-nobrew.log" &&
+      ! grep -qs "Homebrew/install" "$WORK/curl.log" &&
+      grep -q '\[dry-run\] brew install --cask wave$' "$WORK/mac-nobrew.log" &&
+      grep -q '\[dry-run\] brew install fzf$' "$WORK/mac-nobrew.log" &&
+      grep -q '\[dry-run\] brew install fzf-tab$' "$WORK/mac-nobrew.log" &&
+      grep -q '\[dry-run\] brew install zsh-autosuggestions$' "$WORK/mac-nobrew.log" &&
+      grep -q "\[dry-run\] brew install --cask hermes-desktop" "$WORK/mac-nobrew.log"
+  }
+  check "macOS setup dry run without Homebrew: never fetches or runs its installer" mac_dry_no_brew
 fi
 linux_dry() {
-  # 8,9: Paperclip and Gas Town
-  printf '8,9\n6\n3\n13\nn\ny\ny\n' | SHELL=/bin/bash DRY_RUN=1 bash "$REPO/linux/initial_linux_setup.sh" > "$WORK/linux.log" 2>&1 &&
-    no_prompts_after "$WORK/linux.log" &&
-    grep -q "paperclipai@" "$WORK/linux.log" && grep -q "gt 1.2.1, bd 1.0.4" "$WORK/linux.log"
+  # Answers: editors 7,8,9 plus None (10, dropped), Ghostty+herdr+Wave plus None (5,
+  # dropped), all three personal agents as a server, defaults, no hardening, zsh yes
+  # (must still be offered), secrets, sync
+  printf '7,8,9,10\n2,3,4,5\n1,2,3\n3\n6\n3\n13\nn\ny\ny\ny\n' | env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP SHELL=/bin/bash DRY_RUN=1 bash "$REPO/linux/initial_linux_setup.sh" > "$WORK/linux.log" 2>&1 &&
+    no_prompts_after "$WORK/linux.log" && no_invalid_choice "$WORK/linux.log" &&
+    grep -q "paperclipai@" "$WORK/linux.log" && grep -q "gt 1.2.1, bd 1.0.4" "$WORK/linux.log" &&
+    grep -q "herdr.dev/install.sh" "$WORK/linux.log" && grep -q "ghostty.org" "$WORK/linux.log" &&
+    grep -q 'Wave Terminal is a desktop app and desktop apps are off' "$WORK/linux.log" &&
+    ! grep -q 'waveterm-linux-.*\.deb' "$WORK/linux.log" &&
+    ! grep -qE 'Installing (fzf|zsh-autosuggestions)\.\.\.|download fzf-tab v' "$WORK/linux.log" &&
+    grep -q "cline@" "$WORK/linux.log" &&
+    grep -q "Hermes (server)" "$WORK/linux.log" &&
+    grep -q "OPENCLAW_VERSION=2026.11.6 OPENCLAW_NO_ONBOARD=1 OPENCLAW_NO_PROMPT=1" "$WORK/linux.log" &&
+    grep -q "ZeroClaw 0.9.0" "$WORK/linux.log" && grep -q "enable-linger" "$WORK/linux.log" &&
+    grep -q "zeroclaw service install" "$WORK/linux.log" &&
+    grep -q "Would make .* your login shell" "$WORK/linux.log"
 }
 check "Linux setup dry run: exits 0, no prompts after the questions" linux_dry
+linux_dry_desktop_uppercase() {
+  # "Y" and "YES" are yes: desktop apps, Warp's repo and Mullvad must follow.
+  # OpenClaw as a client installs nothing on Linux, only prints how to connect.
+  printf 'Y\n\n1,4\n2\n2\n6\n3\n\nYES\n13\nn\nn\nn\nn\n' | DISPLAY=:0 SHELL=/bin/bash DRY_RUN=1 bash "$REPO/linux/initial_linux_setup.sh" > "$WORK/linux-desktop.log" 2>&1 &&
+    no_prompts_after "$WORK/linux-desktop.log" && no_invalid_choice "$WORK/linux-desktop.log" &&
+    grep -q "Adding Warp's apt repository" "$WORK/linux-desktop.log" &&
+    grep -q 'waveterm-linux-.*\.deb, check pinned SHA-256, apt install Wave Terminal' "$WORK/linux-desktop.log" &&
+    grep -q 'download fzf-tab v.*check pinned SHA-256' "$WORK/linux-desktop.log" &&
+    grep -qE 'Installing zsh-autosuggestions\.\.\.|^zsh-autosuggestions is already installed' "$WORK/linux-desktop.log" &&
+    grep -q "Adding Mullvad's apt repository" "$WORK/linux-desktop.log" &&
+    grep -q "OpenClaw (client)" "$WORK/linux-desktop.log" &&
+    ! grep -q "openclaw.ai/install.sh" "$WORK/linux-desktop.log"
+}
+check "Linux setup dry run: Y/YES answers count as yes; client mode installs nothing" linux_dry_desktop_uppercase
+choices_none_dropped() {
+  # shellcheck disable=SC1091
+  (REPO_ROOT="$REPO"; source "$REPO/shared/setup/common.sh"
+   [[ "$(parse_choices "1,13" 13 | xargs)" == "1" ]] &&
+   [[ "$(parse_choices "13" 13 | xargs)" == "13" ]] &&
+   [[ "$(parse_choices " 2, 2,3" | xargs)" == "2 3" ]] &&
+   is_yes Y && is_yes yes && is_yes YES && ! is_yes n && ! is_yes "" && ! is_yes yesterday)
+}
+check "setup choices: None is dropped next to real picks; y/Y/yes/YES are yes" choices_none_dropped
 
 # Enter at every question must choose nothing from any list. None is the last
 # item of each list, so every prompt's default must equal its highest number.
@@ -1077,17 +1172,22 @@ fake_machine() {
   rm -rf "$d"
   mkdir -p "$d/brew/Cellar" "$d/brew/Caskroom/keepassxc" "$d/brew/opt/exiftool" "$d/brew/opt/mat2" \
     "$d/apps/Cursor.app" "$d/apps/Microsoft Word.app" "$d/apps/Mullvad VPN.app" \
-    "$d/npm/orcastrator" "$d/flatpak/com.bitwarden.desktop" "$d/bin" "$d/home"
+    "$d/npm/orcastrator" "$d/flatpak/com.bitwarden.desktop" "$d/bin" "$d/home" \
+    "$d/brew/Caskroom/wave" "$d/apps/Hermes.app" "$d/npm/cline" "$d/home/.local/bin"
   echo '{}' > "$d/npm/orcastrator/package.json"
+  echo '{}' > "$d/npm/cline/package.json"
+  # herdr where its Linux installer puts it (not on PATH); ZeroClaw's client only
+  printf '#!/bin/sh\n' > "$d/home/.local/bin/herdr"
+  printf '#!/bin/sh\n' > "$d/bin/zerocode"
   # dpkg-query knows two packages; gt is the only orchestrator binary present
-  printf '#!/bin/sh\ncase "$3" in keepassxc|lynis) printf "install ok installed";; *) exit 1;; esac\n' > "$d/bin/dpkg-query"
+  printf '#!/bin/sh\ncase "$3" in keepassxc|lynis|warp-terminal) printf "install ok installed";; *) exit 1;; esac\n' > "$d/bin/dpkg-query"
   printf '#!/bin/sh\n' > "$d/bin/gt"
   # If --installed ever fell through to the installer, it would meet these
   # instead of the real sudo, Homebrew and downloads
   printf '#!/bin/sh\nexit 1\n' > "$d/bin/sudo"
   printf '#!/bin/sh\nexit 1\n' > "$d/bin/curl"
   printf '#!/bin/sh\nexit 0\n' > "$d/bin/brew"
-  chmod +x "$d/bin/dpkg-query" "$d/bin/gt" "$d/bin/sudo" "$d/bin/curl" "$d/bin/brew"
+  chmod +x "$d/bin/dpkg-query" "$d/bin/gt" "$d/bin/sudo" "$d/bin/curl" "$d/bin/brew" "$d/bin/zerocode" "$d/home/.local/bin/herdr"
   echo "$d"
 }
 # on_fake DIR COMMAND...: run with every probe pointed at the fake machine
@@ -1137,7 +1237,16 @@ mac_installed() {
   grep -qx "  1. KeePassXC (offline vault file)  \[installed\]" <<< "$out" || { echo "KeePassXC not marked"; return 1; }
   grep -q "1. Office (Word, Excel, PowerPoint)  \[partly installed; missing: microsoft-excel microsoft-powerpoint\]" <<< "$out" ||
     { echo "Office not partly marked"; return 1; }
-  grep -q "9. Orca .*\[installed\]" <<< "$out" || { echo "Orca not marked"; return 1; }
+  grep -q "8. Orca .*\[installed\]" <<< "$out" || { echo "Orca not marked"; return 1; }
+  grep -q "11. Cline .*\[installed\]" <<< "$out" || { echo "Cline not marked"; return 1; }
+  ! grep -q "Hermes Agent (Nous Research, CLI)" <<< "$out" || { echo "Hermes still in the coding menu"; return 1; }
+  grep -qx "1. Warp" <<< "$out" || { echo "Warp marked or missing"; return 1; }
+  grep -qx "4. Wave Terminal (with fuzzy Tab completion for zsh)  \[partly installed; missing: fzf fzf-tab zsh-autosuggestions\]" <<< "$out" ||
+    { echo "Wave not partly marked"; return 1; }
+  grep -qx "Which terminals would you like to install?" <<< "$out" || { echo "terminals menu missing"; return 1; }
+  grep -q "^1\. Hermes Agent .*\[installed\]" <<< "$out" || { echo "Hermes Desktop not marked"; return 1; }
+  grep -qE "^2\. OpenClaw .*Node\)$" <<< "$out" || { echo "OpenClaw marked or missing"; return 1; }
+  grep -q "^3\. ZeroClaw .*\[installed\]" <<< "$out" || { echo "ZeroClaw client not marked"; return 1; }
   grep -q "Mullvad apps .*\[partly installed; missing: mullvad-browser\]" <<< "$out" || { echo "Mullvad not partly marked"; return 1; }
   grep -q "^Command-line tools: 0 of " <<< "$out" || { echo "no command-line summary"; return 1; }
   ! grep -qE "Enter your choice|\(y/n\)|Installing|Queued" <<< "$out" || { echo "it asked or installed something"; return 1; }
@@ -1149,7 +1258,13 @@ linux_installed() {
   grep -qx "  1. KeePassXC (offline vault file)  \[installed\]" <<< "$out" || { echo "KeePassXC not marked"; echo "$out"; return 1; }
   grep -q "  2. Bitwarden .*\[installed\]" <<< "$out" || { echo "Bitwarden flatpak not marked"; return 1; }
   grep -q "  9. Lynis and rkhunter .*\[partly installed; missing: rkhunter\]" <<< "$out" || { echo "Lynis not partly marked"; return 1; }
-  grep -q "9. Gas Town .*\[partly installed; missing: bd dolt\]" <<< "$out" || { echo "Gas Town not partly marked"; return 1; }
+  grep -q "8. Gas Town .*\[partly installed; missing: bd dolt\]" <<< "$out" || { echo "Gas Town not partly marked"; return 1; }
+  grep -q "9. Cline .*\[installed\]" <<< "$out" || { echo "Cline not marked"; return 1; }
+  grep -q "^1\. Warp .*\[installed\]" <<< "$out" || { echo "Warp deb not marked"; return 1; }
+  grep -q "^3\. herdr .*\[installed\]" <<< "$out" || { echo "herdr in ~/.local/bin not marked"; return 1; }
+  grep -qE "^4\. Wave Terminal .*desktop only\)$" <<< "$out" || { echo "Wave marked or missing"; return 1; }
+  grep -qE "^1\. Hermes Agent .*Python\)$" <<< "$out" || { echo "Hermes marked on Linux by a macOS probe"; return 1; }
+  grep -q "^3\. ZeroClaw .*\[installed\]" <<< "$out" || { echo "ZeroClaw client not marked"; return 1; }
   grep -qx "3. Claude Code (CLI)" <<< "$out" || { echo "Claude Code marked or missing"; return 1; }
   ! grep -qE "Enter your choice|\(y/n\)|Installing" <<< "$out" || { echo "it asked or installed something"; return 1; }
 }

@@ -19,6 +19,7 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SETUP_OS=Linux
 # Shared with macos/initial_macos_setup.sh: prompts, summary, vibe-coding, bookmarks
 source "$REPO_ROOT/shared/setup/common.sh"
 
@@ -27,6 +28,7 @@ export DEBIAN_FRONTEND=noninteractive
 # Global variables to store user preferences
 INSTALL_DESKTOP_APPS="n"
 EDITOR_CHOICES=()
+TERMINAL_CHOICES=()
 AI_CHOICES=()
 PROTON_CHOICES=()
 INSTALL_MULLVAD="n"
@@ -57,9 +59,33 @@ as_root() {
   sudo "$@"
 }
 
+# sudo's env_reset drops DEBIAN_FRONTEND, so set it on the far side of sudo;
+# otherwise a package with a debconf question (rkhunter's mail transport) or
+# Ubuntu's needrestart stops the unattended run with a dialog
+apt_get() {
+  as_root env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "$@"
+}
+
 apt_update_once() {
   [[ $APT_UPDATED -eq 1 ]] && return 0
-  as_root apt-get update -qq && APT_UPDATED=1
+  apt_get update -qq && APT_UPDATED=1
+}
+
+# Fetch a vendor's apt signing key into a keyring file. Each step is checked on
+# its own: piped, a failed download left an empty keyring that apt then
+# rejected on every update.
+# Usage: install_apt_key URL DEST (armored keys are dearmored)
+install_apt_key() {
+  local url="$1" dest="$2" tmp
+  tmp=$(mktemp -d)
+  if curl -fsSL "$url" -o "$tmp/key" && [[ -s "$tmp/key" ]] &&
+     gpg --dearmor < "$tmp/key" > "$tmp/key.gpg" 2>/dev/null && [[ -s "$tmp/key.gpg" ]] &&
+     sudo install -D -m 0644 "$tmp/key.gpg" "$dest"; then
+    rm -rf "$tmp"
+    return 0
+  fi
+  rm -rf "$tmp"
+  return 1
 }
 
 is_deb_installed() {
@@ -77,7 +103,7 @@ apt_install() {
     fi
     echo "Installing $pkg..."
     apt_update_once
-    as_root apt-get install -y -qq "$pkg" ||
+    apt_get install -y -qq -o Dpkg::Options::=--force-confold "$pkg" ||
       note_problem "apt package $pkg: install failed (not in this release's repos?)"
   done
 }
@@ -101,25 +127,33 @@ flatpak_install() {
 }
 
 # Run a vendor's documented install script. Downloads it first, so a failed
-# download never runs half a script.
-# Usage: run_vendor_installer <label> <command that must exist after> <url> <sh|bash>
+# download never runs half a script. Stdin is /dev/null, so an installer that
+# would ask a question takes its non-interactive path instead of waiting.
+# Afterwards the command must exist, or the summary says so.
+# Usage: run_vendor_installer <label> <command that must exist after> <url> <sh|bash> [VAR=value ...]
 run_vendor_installer() {
   local label="$1" cmd="$2" url="$3" shell="$4" tmp
+  shift 4
   if command -v "$cmd" &>/dev/null; then
     echo "$label is already installed ($(command -v "$cmd"))."
     return 0
   fi
   if is_dry_run; then
-    echo "  [dry-run] curl -fsSL $url | $shell"
+    echo "  [dry-run] curl -fsSL $url | ${*:+$* }$shell"
     return 0
   fi
   echo "Installing $label with its official installer..."
   tmp=$(mktemp)
-  if curl -fsSL "$url" -o "$tmp" && "$shell" "$tmp"; then
+  if curl -fsSL "$url" -o "$tmp" && env "$@" "$shell" "$tmp" </dev/null; then
     rm -f "$tmp"
   else
     rm -f "$tmp"
     note_problem "$label: installer from $url failed"
+    return 1
+  fi
+  hash -r
+  if ! command -v "$cmd" &>/dev/null && [[ ! -x "$HOME/.local/bin/$cmd" ]]; then
+    note_problem "$label: its installer finished but '$cmd' is not on PATH; open a new shell, and if it is still missing see the installer output above"
   fi
 }
 
@@ -165,7 +199,7 @@ for release in json.load(sys.stdin)["Releases"]:
     return 1
   fi
   apt_update_once
-  as_root apt-get install -y -qq "$tmp" || note_problem "$label: apt install of $tmp failed"
+  apt_get install -y -qq -o Dpkg::Options::=--force-confold "$tmp" || note_problem "$label: apt install of $tmp failed"
 }
 
 # Signal's own apt repo (https://signal.org/download/linux/)
@@ -176,14 +210,143 @@ install_signal() {
   fi
   echo "Adding Signal's apt repository..."
   if ! is_dry_run; then
-    curl -fsSL https://updates.signal.org/desktop/apt/keys.asc | gpg --dearmor |
-      sudo tee /usr/share/keyrings/signal-desktop-keyring.gpg > /dev/null &&
-    curl -fsSL https://updates.signal.org/static/desktop/apt/signal-desktop.sources |
-      sudo tee /etc/apt/sources.list.d/signal-desktop.sources > /dev/null ||
-      { note_problem "Signal: could not add its apt repository"; return 1; }
+    # The sources file is downloaded before it is installed, so a failed
+    # download never leaves an empty one behind
+    local sources
+    sources=$(mktemp)
+    if ! install_apt_key https://updates.signal.org/desktop/apt/keys.asc /usr/share/keyrings/signal-desktop-keyring.gpg ||
+       ! curl -fsSL https://updates.signal.org/static/desktop/apt/signal-desktop.sources -o "$sources" ||
+       ! [[ -s "$sources" ]] ||
+       ! sudo install -m 0644 "$sources" /etc/apt/sources.list.d/signal-desktop.sources; then
+      rm -f "$sources"
+      note_problem "Signal: could not add its apt repository"
+      return 1
+    fi
+    rm -f "$sources"
     APT_UPDATED=0
   fi
   apt_install signal-desktop
+}
+
+# Warp's own apt repo (https://docs.warp.dev/getting-started/readme/installation-and-setup).
+# Same keyring and list paths as the repo Warp's .deb adds itself, so apt
+# doesn't see two sources with different Signed-By values.
+install_warp() {
+  if is_deb_installed warp-terminal; then
+    echo "Warp is already installed."
+    return 0
+  fi
+  if ! [[ -f /etc/apt/sources.list.d/warpdotdev.list ]]; then
+    echo "Adding Warp's apt repository..."
+    if ! is_dry_run; then
+      install_apt_key https://releases.warp.dev/linux/keys/warp.asc /etc/apt/keyrings/warpdotdev.gpg &&
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/warpdotdev.gpg] https://releases.warp.dev/linux/deb stable main" |
+        sudo tee /etc/apt/sources.list.d/warpdotdev.list > /dev/null ||
+        { note_problem "Warp: could not add its apt repository"; return 1; }
+      APT_UPDATED=0
+    fi
+  fi
+  apt_install warp-terminal
+}
+
+install_wave() {
+  if is_deb_installed waveterm; then
+    echo "Wave Terminal is already installed."
+    return 0
+  fi
+
+  # Vendor .deb digests from the v0.14.5 GitHub release asset metadata.
+  local version=0.14.5 arch sum asset url tmp
+  case "$(uname -m)" in
+    x86_64|amd64) arch=amd64; sum=691ace562e66a20d9727b8beeaf98fe64a445df65523bb1fd11ed30f56fd137b ;;
+    aarch64|arm64) arch=arm64; sum=d77f638301e4890dd7fd64ce6d753227072289783ae0f84063f2d151e186aa55 ;;
+    *) note_next_step "Wave Terminal: no pinned package for $(uname -m); see https://www.waveterm.dev/download"; return 1 ;;
+  esac
+  asset="waveterm-linux-$arch-$version.deb"
+  url="https://github.com/wavetermdev/waveterm/releases/download/v$version/$asset"
+  if is_dry_run; then
+    echo "  [dry-run] download $url, check pinned SHA-256, apt install Wave Terminal"
+    return 0
+  fi
+
+  tmp=$(mktemp -d) || { note_problem "Wave Terminal: could not create a temporary directory"; return 1; }
+  if curl -fsSL "$url" -o "$tmp/$asset" &&
+     echo "$sum  $tmp/$asset" | sha256sum --check --status - &&
+     chmod 0755 "$tmp" && apt_update_once &&
+     apt_get install -y -qq -o Dpkg::Options::=--force-confold "$tmp/$asset"; then
+    rm -f "$tmp/$asset"
+    rmdir "$tmp"
+    return 0
+  fi
+  rm -f "$tmp/$asset"
+  rmdir "$tmp"
+  note_problem "Wave Terminal: download, checksum verification, or apt install failed"
+  return 1
+}
+
+install_wave_completion() {
+  local version=1.3.0 sum=d75ac08c2c8af5a6a0478787b0f11fabbe24951973b7841ae963431e2070ee9a
+  local data_home="${XDG_DATA_HOME:-}" tmp
+  [[ "$data_home" == /* ]] || data_home="$HOME/.local/share"
+  local data_dir="$data_home/dotfiles"
+  local dest="$data_dir/fzf-tab"
+  apt_install fzf zsh-autosuggestions
+
+  if [[ -r "$dest/fzf-tab.zsh" ]]; then
+    echo "fzf-tab is already installed."
+    return 0
+  fi
+  if is_dry_run; then
+    echo "  [dry-run] download fzf-tab v$version, check pinned SHA-256, install for the current user"
+    return 0
+  fi
+
+  tmp=$(mkdir -p "$data_dir" && mktemp -d "$data_dir/.fzf-tab.XXXXXX") || {
+    note_problem "fzf-tab: could not stage the install in $data_dir"
+    return 1
+  }
+  if curl -fsSL "https://codeload.github.com/Aloxaf/fzf-tab/tar.gz/refs/tags/v$version" -o "$tmp/fzf-tab.tar.gz" &&
+     echo "$sum  $tmp/fzf-tab.tar.gz" | sha256sum --check --status - &&
+     tar -xzf "$tmp/fzf-tab.tar.gz" -C "$tmp" &&
+     mv -T -n "$tmp/fzf-tab-$version" "$dest" && [[ -r "$dest/fzf-tab.zsh" ]]; then
+    rm -rf -- "$tmp"
+    return 0
+  fi
+  rm -rf -- "$tmp"
+  note_problem "fzf-tab: download, checksum verification, or install failed"
+  return 1
+}
+
+install_terminals() {
+  if has_choice 5 "${TERMINAL_CHOICES[@]}"; then
+    echo "No terminal selected. Skipping."
+    return
+  fi
+  for choice in "${TERMINAL_CHOICES[@]}"; do
+    case $choice in
+      1)
+        if is_yes "$INSTALL_DESKTOP_APPS"; then
+          install_warp
+        else
+          echo "Warp is a desktop app and desktop apps are off. Skipping."
+        fi
+        ;;
+      2) note_next_step "Ghostty: no official Linux package; pick your distro's from https://ghostty.org/docs/install/binary" ;;
+      3)
+        # The installer checks the binary against the SHA-256 in herdr.dev/latest.json; ~/.local/bin, no sudo
+        run_vendor_installer "herdr" herdr https://herdr.dev/install.sh sh
+        note_next_step "herdr: run 'herdr' in a project folder; ctrl+b q detaches, 'herdr' reattaches (https://herdr.dev/docs/quick-start/)"
+        ;;
+      4)
+        if is_yes "$INSTALL_DESKTOP_APPS"; then
+          install_wave && install_wave_completion
+        else
+          echo "Wave Terminal is a desktop app and desktop apps are off. Skipping."
+        fi
+        ;;
+      *) echo "Invalid choice: $choice" ;;
+    esac
+  done
 }
 
 # Mullvad's own apt repo (https://mullvad.net/en/download/vpn/linux)
@@ -221,7 +384,7 @@ install_protonvpn() {
         note_problem "Proton VPN: repo package $deb missing or changed; follow https://protonvpn.com/support/official-linux-vpn-debian/"
         return 1
       fi
-      sudo dpkg -i "$tmp" || { note_problem "Proton VPN: dpkg -i $deb failed"; return 1; }
+      sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$tmp" || { note_problem "Proton VPN: dpkg -i $deb failed"; return 1; }
       APT_UPDATED=0
     fi
   fi
@@ -236,11 +399,26 @@ menu_editors() {
   menu_item "3. Claude Code (CLI)" "cmd:claude"
   menu_item "4. Codex (OpenAI, CLI)" "cmd:codex"
   menu_item "5. OpenCode (CLI)" "cmd:opencode"
-  menu_item "6. Hermes Agent (Nous Research, CLI)" "cmd:hermes"
-  menu_item "7. Orca (runs Codex/Claude/Cursor as observable lanes for an orchestrator; npm)" "npm:orcastrator"
-  menu_item "8. Paperclip (orchestrator: a local web UI that runs teams of agents with budgets; npm, Node 24.11+)" "npm:paperclipai"
-  menu_item "9. Gas Town (orchestrator: gt runs many Claude Code/Codex agents in tmux; pinned release binaries)" "cmd:gt" "cmd:bd" "cmd:dolt"
+  menu_item "6. Orca (runs Codex/Claude/Cursor as observable lanes for an orchestrator; npm)" "npm:orcastrator"
+  menu_item "7. Paperclip (orchestrator: a local web UI that runs teams of agents with budgets; npm, Node 24.11+)" "npm:paperclipai"
+  menu_item "8. Gas Town (orchestrator: gt runs many Claude Code/Codex agents in tmux; pinned release binaries)" "cmd:gt" "cmd:bd" "cmd:dolt"
+  menu_item "9. Cline (CLI; terminal UI and headless runs; npm, pinned)" "cmd:cline|npm:cline"
   echo "10. None (Default)"
+  echo "   Hermes Agent, OpenClaw and ZeroClaw are in the personal agents question below."
+}
+
+# herdr is not a terminal app: it runs inside any of them (or over SSH) and
+# keeps agent panes alive in a background server
+menu_terminals() {
+  local data_home="${XDG_DATA_HOME:-}"
+  [[ "$data_home" == /* ]] || data_home="$HOME/.local/share"
+  echo "Which terminals would you like to install?"
+  menu_item "1. Warp (Warp's signed apt repository; desktop only)" "deb:warp-terminal"
+  menu_item "2. Ghostty (no official Linux package; prints the install page)" "cmd:ghostty"
+  menu_item "3. herdr (keeps coding-agent panes running across detaches and SSH drops; runs inside any terminal; CLI)" "cmd:herdr|path:$HOME/.local/bin/herdr"
+  menu_item "4. Wave Terminal (verified release package, fuzzy Tab completion for zsh; desktop only)" \
+    "deb:waveterm" "deb:fzf" "deb:zsh-autosuggestions" "path:$data_home/dotfiles/fzf-tab/fzf-tab.zsh"
+  echo "5. None (Default)"
 }
 
 # ChatGPT, Claude and Perplexity have no Linux desktop app
@@ -307,7 +485,7 @@ show_installed() {
   installed_summary "Desktop apps" "deb:libsecret-tools" "deb:signal-desktop" "deb:transmission-gtk" \
     "flatpak:md.obsidian.Obsidian" "flatpak:chat.simplex.simplex" "flatpak:im.riot.Riot"
   local menu
-  for menu in menu_editors menu_vibe_coding menu_ai_apps menu_proton menu_dfp; do
+  for menu in menu_editors menu_terminals menu_personal_agents menu_vibe_coding menu_ai_apps menu_proton menu_dfp; do
     echo ""
     "$menu"
   done
@@ -342,8 +520,17 @@ gather_user_preferences() {
   menu_editors
   echo -n "Enter your choice (1-10)(Default: 10) (multiple choices separated by commas): "
   read editor_choice
-  EDITOR_CHOICES=($(parse_choices "${editor_choice:-10}"))
+  EDITOR_CHOICES=($(parse_choices "${editor_choice:-10}" 10))
 
+  echo ""
+
+  menu_terminals
+  echo -n "Enter your choice (1-5)(Default: 5) (multiple choices separated by commas): "
+  read terminal_choice
+  TERMINAL_CHOICES=($(parse_choices "${terminal_choice:-5}" 5))
+
+  echo ""
+  ask_personal_agents
   echo ""
   ask_vibe_coding
   echo ""
@@ -352,16 +539,16 @@ gather_user_preferences() {
   menu_ai_apps
   echo -n "Enter your choice (1-3)(Default: 3) (multiple choices separated by commas): "
   read ai_choice
-  AI_CHOICES=($(parse_choices "${ai_choice:-3}"))
+  AI_CHOICES=($(parse_choices "${ai_choice:-3}" 3))
 
   echo ""
 
-  if [[ "$INSTALL_DESKTOP_APPS" == "y" ]]; then
+  if is_yes "$INSTALL_DESKTOP_APPS"; then
     # Proton Apps Selection
     menu_proton
     echo -n "Enter your choice (1-8)(Default: 8) (multiple choices separated by commas): "
     read proton_choice
-    PROTON_CHOICES=($(parse_choices "${proton_choice:-8}"))
+    PROTON_CHOICES=($(parse_choices "${proton_choice:-8}" 8))
     if has_choice 7 "${PROTON_CHOICES[@]}"; then
       PROTON_CHOICES=(1 2 3 4 5 6)
     fi
@@ -385,7 +572,7 @@ gather_user_preferences() {
   menu_dfp
   echo -n "Enter your choice (1-13)(Default: 13) (multiple choices separated by commas): "
   read dfp_choice
-  DFP_CHOICES=($(parse_choices "${dfp_choice:-13}"))
+  DFP_CHOICES=($(parse_choices "${dfp_choice:-13}" 13))
   if has_choice 12 "${DFP_CHOICES[@]}"; then
     DFP_CHOICES=(1 2 3 4 5 6 7 8 9 10 11)
   fi
@@ -455,7 +642,11 @@ install_sops() {
   if curl -fsSL "$base/$name" -o "$tmp/$name" &&
      curl -fsSL "$base/sops-v$SOPS_VERSION.checksums.txt" -o "$tmp/checksums.txt" &&
      (cd "$tmp" && grep " $name\$" checksums.txt | sha256sum --check --status -); then
-    install -D -m 0755 "$tmp/$name" "$HOME/.local/bin/sops" && echo "Installed sops $SOPS_VERSION to ~/.local/bin."
+    if install -D -m 0755 "$tmp/$name" "$HOME/.local/bin/sops"; then
+      echo "Installed sops $SOPS_VERSION to ~/.local/bin."
+    else
+      note_problem "sops $SOPS_VERSION: could not install to ~/.local/bin"
+    fi
   else
     note_problem "sops $SOPS_VERSION: download or checksum check failed; not installed"
   fi
@@ -489,7 +680,10 @@ _fetch_checked() {
   if curl -fsSL "$url" -o "$tmp/$name" &&
      echo "$sum  $tmp/$name" | sha256sum --check --status - &&
      tar -xzf "$tmp/$name" -C "$tmp" "$member"; then
-    mkdir -p "$(dirname "$dest")" && install -m 0755 "$tmp/$member" "$dest"
+    if ! { mkdir -p "$(dirname "$dest")" && install -m 0755 "$tmp/$member" "$dest"; }; then
+      note_problem "Gas Town: could not install $member to $dest"
+      rm -rf "$tmp"; return 1
+    fi
   else
     note_problem "Gas Town: $name failed to download or its checksum did not match; not installed"
     rm -rf "$tmp"; return 1
@@ -528,6 +722,84 @@ install_gastown() {
   note_next_step "Gas Town: gt install ~/gt --git && cd ~/gt && gt up && gt doctor. Its workers run Claude Code with permissions skipped and a daemon keeps running (gt down stops it)"
 }
 
+# ZeroClaw (github.com/zeroclaw-labs/zeroclaw): one Rust binary plus the
+# zerocode terminal client and the dashboard files. No apt package, so the
+# pinned release tarball, checked against the sha256 recorded here (copied from
+# the release's SHA256SUMS). Laid out like its own installer: binaries in
+# ~/.local/bin (on PATH via the dotfiles), dashboard in ~/.local/share.
+ZEROCLAW_VERSION="0.9.0"
+zeroclaw_sha256() {
+  case "$1" in
+    zeroclaw-x86_64-unknown-linux-gnu.tar.gz) echo ce9cdfd3d419ff2ee668b0741d4cea41eaee9c637c6f590c3faf3e37b6507db9 ;;
+    zeroclaw-aarch64-unknown-linux-gnu.tar.gz) echo f1ac85a2b2d35943bcc4ef651f8f99f47905ba10ff2c6db24b4bdd9fff75808d ;;
+  esac
+}
+install_zeroclaw() {
+  local triple name sum tmp bin="$HOME/.local/bin" web="${XDG_DATA_HOME:-$HOME/.local/share}/zeroclaw/web/dist"
+  if command -v zeroclaw &>/dev/null; then
+    echo "ZeroClaw is already installed ($(command -v zeroclaw))."
+    return 0
+  fi
+  case "$(uname -m)" in
+    x86_64|amd64) triple=x86_64-unknown-linux-gnu ;;
+    aarch64|arm64) triple=aarch64-unknown-linux-gnu ;;
+    *) note_problem "ZeroClaw: no pinned build for $(uname -m); see https://github.com/zeroclaw-labs/zeroclaw/releases"; return 1 ;;
+  esac
+  name="zeroclaw-$triple.tar.gz"
+  sum=$(zeroclaw_sha256 "$name")
+  if is_dry_run; then
+    echo "  [dry-run] download ZeroClaw $ZEROCLAW_VERSION ($name), check pinned sha256, install zeroclaw and zerocode to ~/.local/bin"
+    return 0
+  fi
+  tmp=$(mktemp -d)
+  if curl -fsSL "https://github.com/zeroclaw-labs/zeroclaw/releases/download/v$ZEROCLAW_VERSION/$name" -o "$tmp/$name" &&
+     echo "$sum  $tmp/$name" | sha256sum --check --status - &&
+     tar -xzf "$tmp/$name" -C "$tmp" &&
+     install -D -m 0755 "$tmp/zeroclaw" "$bin/zeroclaw" &&
+     install -D -m 0755 "$tmp/zerocode" "$bin/zerocode"; then
+    if [[ -d "$tmp/web/dist" ]]; then
+      mkdir -p "$web" && cp -R "$tmp/web/dist/." "$web/" ||
+        note_problem "ZeroClaw: could not copy the dashboard files to $web"
+    fi
+    echo "Installed ZeroClaw $ZEROCLAW_VERSION to ~/.local/bin."
+  else
+    note_problem "ZeroClaw $ZEROCLAW_VERSION: download, checksum or install failed; not installed"
+  fi
+  rm -rf "$tmp"
+}
+
+# OpenClaw's own installer: Debian/Ubuntu's Node is too old (OpenClaw needs
+# 24.16+), and the installer provisions a supported one (NodeSource's apt repo,
+# with sudo). It is pinned to OPENCLAW_VERSION, npm_config_before caps the
+# dependency tree, and onboarding and prompts are off; onboarding is a next step.
+install_openclaw() {
+  run_vendor_installer "OpenClaw $OPENCLAW_VERSION" openclaw https://openclaw.ai/install.sh bash \
+    OPENCLAW_VERSION="$OPENCLAW_VERSION" OPENCLAW_NO_ONBOARD=1 OPENCLAW_NO_PROMPT=1 \
+    npm_config_before="$OPENCLAW_BEFORE"
+}
+
+# Client mode installs nothing for Hermes (Hermes Desktop is macOS only; the
+# Webapp opens in a browser) or OpenClaw (its Control UI does the same);
+# ZeroClaw's client, zerocode, ships in the same tarball.
+install_personal_agents() {
+  [[ -n "$PERSONAL_AGENT_MODE" ]] || { echo "No personal agent selected. Skipping."; return 0; }
+  for choice in "${PERSONAL_AGENT_CHOICES[@]}"; do
+    case "$choice:$PERSONAL_AGENT_MODE" in
+      1:client|2:client) ;;
+      1:*) run_vendor_installer "Hermes Agent" hermes https://hermes-agent.nousresearch.com/install.sh bash ;;
+      2:*) install_openclaw ;;
+      3:*) install_zeroclaw ;;
+      *) echo "Invalid choice: $choice"; continue ;;
+    esac
+    case $choice in
+      1) personal_agent_next_steps hermes ;;
+      2) personal_agent_next_steps openclaw ;;
+      3) personal_agent_next_steps zeroclaw ;;
+    esac
+  done
+  personal_agent_policy_note
+}
+
 install_editors_and_agents() {
   if has_choice 10 "${EDITOR_CHOICES[@]}"; then
     echo "No code editor or agent selected. Skipping."
@@ -550,18 +822,19 @@ install_editors_and_agents() {
       4) run_vendor_installer "Codex" codex https://chatgpt.com/codex/install.sh sh ;;
       5) run_vendor_installer "OpenCode" opencode https://opencode.ai/v2/install bash ;;
       6)
-        run_vendor_installer "Hermes Agent" hermes https://hermes-agent.nousresearch.com/install.sh bash
-        note_next_step "Hermes: run 'hermes setup' (providers), then 'hermes-setup --apply' (computer use, Kanban, approvals, skill)" ;;
-      7)
         apt_install nodejs npm
         # ~/.local prefix: no sudo, and ~/.local/bin is on PATH via the dotfiles
         install_orca "$HOME/.local"
         ;;
-      8)
+      7)
         apt_install nodejs npm
         install_paperclip "$HOME/.local"
         ;;
-      9) install_gastown ;;
+      8) install_gastown ;;
+      9)
+        apt_install nodejs npm
+        install_cline "$HOME/.local"
+        ;;
       *) echo "Invalid choice: $choice" ;;
     esac
   done
@@ -579,7 +852,7 @@ install_ai_apps() {
 }
 
 install_desktop_apps() {
-  if [[ "$INSTALL_DESKTOP_APPS" != "y" ]]; then
+  if ! is_yes "$INSTALL_DESKTOP_APPS"; then
     echo "Skipping desktop apps."
     return
   fi
@@ -607,7 +880,7 @@ install_desktop_apps() {
     esac
   done
 
-  if [[ "$INSTALL_MULLVAD" == "y" ]]; then
+  if is_yes "$INSTALL_MULLVAD"; then
     install_mullvad
   fi
 }
@@ -640,7 +913,7 @@ install_dfp_tools() {
 }
 
 configure_linux_settings() {
-  if [[ "$APPLY_SETTINGS" != "y" ]]; then
+  if ! is_yes "$APPLY_SETTINGS"; then
     echo "Skipping security settings."
     return
   fi
@@ -652,20 +925,38 @@ configure_linux_settings() {
   # linux/harden.sh applies ufw, automatic updates, sysctls, SSH, modules, core
   # dumps, sudo, journald and more, and re-checks each. Run it with no
   # arguments any time for a read-only report.
-  local harden_output line
+  local harden_output line harden_status
   harden_output=$("$SCRIPT_DIR/harden.sh" --apply)
+  harden_status=$?
   echo "$harden_output"
+  # FAIL lines are collected below; an exit status alone (a crash) is reported too
+  [[ $harden_status -eq 0 ]] || grep -q '^FAIL' <<< "$harden_output" ||
+    note_problem "Hardening: harden.sh exited $harden_status; run $SCRIPT_DIR/harden.sh for a report"
   while IFS= read -r line; do
     case "$line" in
       MANUAL*) note_next_step "Hardening: ${line#MANUAL }" ;;
       FAIL*) note_problem "Hardening: ${line#FAIL   }" ;;
     esac
   done <<< "$harden_output"
+}
 
-  if [[ "$MAKE_ZSH_DEFAULT" =~ ^[Yy] ]] && command -v zsh &>/dev/null; then
-    # sudo, so chsh doesn't ask for the password again
-    sudo chsh -s "$(command -v zsh)" "$USER" &&
-      note_next_step "zsh is your login shell from your next login"
+# Its own step: it used to sit behind the hardening answer, so declining
+# hardening silently kept bash
+make_zsh_login_shell() {
+  is_yes "$MAKE_ZSH_DEFAULT" || return 0
+  if ! command -v zsh &>/dev/null; then
+    note_problem "zsh is not installed, so it is not your login shell"
+    return 1
+  fi
+  if is_dry_run; then
+    echo "[dry-run] Would make $(command -v zsh) your login shell"
+    return 0
+  fi
+  # sudo, so chsh doesn't ask for the password again
+  if sudo chsh -s "$(command -v zsh)" "$USER"; then
+    note_next_step "zsh is your login shell from your next login"
+  else
+    note_problem "Login shell not changed; run: chsh -s $(command -v zsh)"
   fi
 }
 
@@ -701,6 +992,8 @@ main() {
 
   echo "Starting initial install..."
   install_terminal_apps
+  install_terminals
+  install_personal_agents
   install_editors_and_agents
   install_ai_apps
   install_desktop_apps
@@ -710,6 +1003,7 @@ main() {
   setup_secrets
   write_bookmarks_file
   configure_linux_settings
+  make_zsh_login_shell
 
   if is_dry_run; then
     echo "[dry-run] Skipping the dotfile sync."

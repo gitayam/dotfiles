@@ -12,7 +12,6 @@ fi
 # Set the default prompt
 export PS1="%n@%m %1~ %# "
 
-# # Enable command auto-suggestions
 # Tab completion. -i skips insecure directories silently instead of asking on
 # every shell start.
 autoload -Uz compinit && compinit -i
@@ -34,11 +33,6 @@ else
   OS=$(uname -s)
 fi
 
-
-# Enable syntax highlighting if installed
-if [ -f /usr/local/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ]; then
-  source /usr/local/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
-fi
 
 # Load the Zsh history file
 HISTFILE=~/.zsh_history
@@ -106,6 +100,41 @@ export PATH="$HOME/.local/bin:$PATH"
 [[ -r "$HOME/.local/bin/env" ]] && . "$HOME/.local/bin/env"
 export PATH="/opt/homebrew/sbin:$PATH"
 export PATH="/opt/homebrew/bin:$PATH"
+
+# Wave completion plugins load after compinit and before syntax highlighting.
+if [[ -o interactive && ${TERM_PROGRAM:-} == waveterm ]]; then
+  () {
+    local prefix data_home fzf_tab autosuggestions
+    if [[ $OSTYPE == darwin* ]]; then
+      prefix=${HOMEBREW_PREFIX:-${commands[brew]:h:h}}
+      fzf_tab="$prefix/opt/fzf-tab/share/fzf-tab/fzf-tab.zsh"
+      autosuggestions="$prefix/share/zsh-autosuggestions/zsh-autosuggestions.zsh"
+    else
+      data_home=${XDG_DATA_HOME:-}
+      [[ $data_home == /* ]] || data_home="$HOME/.local/share"
+      fzf_tab="$data_home/dotfiles/fzf-tab/fzf-tab.zsh"
+      autosuggestions=/usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
+    fi
+
+    if (( $+commands[fzf] && ! $+functions[enable-fzf-tab] )) && [[ -r $fzf_tab ]]; then
+      zstyle ':completion:*' menu no
+      zstyle ':completion:*:descriptions' format '[%d]'
+      source "$fzf_tab"
+    fi
+    if (( ! $+functions[_zsh_autosuggest_start] )) && [[ -r $autosuggestions ]]; then
+      source "$autosuggestions"
+    fi
+  }
+fi
+
+# Enable syntax highlighting if installed
+if [ -f /usr/local/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ]; then
+  source /usr/local/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+fi
+
+# Cline CLI updates itself in the background, skipping npm's minimum release age;
+# the setup pins a reviewed version instead (shared/setup/common.sh)
+export CLINE_NO_AUTO_UPDATE=1
 
 # >>> claude-aliases.zsh <<<
 [ -r "$HOME/Git/dotfiles/shared/zsh/claude-aliases.zsh" ] && \

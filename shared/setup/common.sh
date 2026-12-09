@@ -26,6 +26,17 @@ is_dry_run() {
   [[ "${DRY_RUN:-0}" == "1" ]]
 }
 
+# True for y, Y, yes, Yes, YES: every (y/n) answer goes through this, so "Y"
+# never silently means no
+is_yes() {
+  [[ "$1" =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+# git must never stop for credentials or a host key once the questions are done
+git_batch() {
+  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" git "$@"
+}
+
 # Ask for the password once and keep the sudo ticket fresh, so Homebrew's pkg
 # installers and the system settings never stop to ask again.
 start_sudo_keepalive() {
@@ -39,17 +50,23 @@ start_sudo_keepalive() {
   trap 'kill "$SUDO_KEEPALIVE_PID" 2>/dev/null' EXIT
 }
 
-# Split a comma-separated answer into unique, trimmed choices.
-# Usage: parse_choices "1, 2,2" -> prints "1" and "2" on separate lines
+# Split a comma-separated answer into unique, trimmed choices. With the menu's
+# "None" number as the second argument, None is dropped when anything else was
+# picked, so "1,13" installs 1 instead of nothing.
+# Usage: parse_choices "1, 2,2" [none] -> prints "1" and "2" on separate lines
 parse_choices() {
-  local seen=" " item
+  local seen=" " item none="$2" picked=()
   local IFS=','
   for item in $1; do
     item=$(echo "$item" | xargs)
     if [[ -n "$item" && "$seen" != *" $item "* ]]; then
-      echo "$item"
+      picked+=("$item")
       seen="$seen$item "
     fi
+  done
+  for item in "${picked[@]}"; do
+    [[ -n "$none" && "$item" == "$none" && ${#picked[@]} -gt 1 ]] && continue
+    echo "$item"
   done
 }
 
@@ -217,17 +234,111 @@ ask_vibe_coding() {
   menu_vibe_coding
   echo -n "Enter your choice (1-6)(Default: 6) (multiple choices separated by commas): "
   read vibe_choice
-  VIBE_CODING_CHOICES=($(parse_choices "${vibe_choice:-6}"))
+  VIBE_CODING_CHOICES=($(parse_choices "${vibe_choice:-6}" 6))
   if has_choice 5 "${VIBE_CODING_CHOICES[@]}"; then
     VIBE_CODING_CHOICES=(1 2 3 4)
   fi
 }
+
+# Personal AI agents: always-on assistants reached from chat apps, a web UI or a
+# desktop app. Directory of alternatives: agent-orchestrators.com ("Personal
+# assistants"). Each can run here, run elsewhere with this machine as a client,
+# or run here as a server for your other devices.
+PERSONAL_AGENT_CHOICES=()
+PERSONAL_AGENT_MODE=""   # local, client or server; empty when none were picked
+
+# Marked when any part of an agent is here, whichever mode installed it: the
+# agent itself, or only its client (Hermes Desktop, OpenClaw.app, zerocode).
+# cask: and formula: probes find nothing on a machine without Homebrew.
+menu_personal_agents() {
+  echo "Personal AI agents (always-on assistants you reach from chat apps, a web UI or a desktop app):"
+  echo "More options: https://agent-orchestrators.com/categories/personal-assistants/"
+  menu_item "1. Hermes Agent (Nous Research; memory and skills it writes itself; Python)" "cmd:hermes|formula:hermes-agent|cask:hermes-desktop"
+  menu_item "2. OpenClaw (WhatsApp, Telegram, Signal, Slack and 20+ more channels; companion apps; Node)" "cmd:openclaw|npm:openclaw|cask:openclaw"
+  menu_item "3. ZeroClaw (one small Rust binary; dashboard and terminal client)" "cmd:zeroclaw|cmd:zerocode|formula:zeroclaw"
+  echo "4. None (Default)"
+}
+
+ask_personal_agents() {
+  menu_personal_agents
+  echo -n "Enter your choice (1-4)(Default: 4) (multiple choices separated by commas): "
+  read personal_agent_choice
+  PERSONAL_AGENT_CHOICES=($(parse_choices "${personal_agent_choice:-4}" 4))
+  if has_choice 4 "${PERSONAL_AGENT_CHOICES[@]}"; then
+    PERSONAL_AGENT_MODE=""
+    return 0
+  fi
+  echo ""
+  echo "Where should they run?"
+  echo "1. Here, for you: this machine runs the agent (Default)"
+  echo "2. On a server you already run: this machine only connects to it (client apps, no local agent)"
+  echo "3. Here, as a server: an always-on service your other devices reach over your tailnet"
+  echo -n "Enter your choice (1-3)(Default: 1): "
+  read personal_agent_mode
+  case "$(echo "${personal_agent_mode:-1}" | xargs)" in
+    2) PERSONAL_AGENT_MODE="client" ;;
+    3) PERSONAL_AGENT_MODE="server" ;;
+    *) PERSONAL_AGENT_MODE="local" ;;
+  esac
+}
+
+# The next steps for one agent in the chosen mode. Both OSes install with their
+# own package sources; what to do afterwards is the same.
+# Usage: personal_agent_next_steps hermes|openclaw|zeroclaw
+personal_agent_next_steps() {
+  # SETUP_OS is set by the calling script (Darwin or Linux), not read from uname,
+  # so the Linux flow's dry run on a Mac prints the Linux steps
+  local agent="$1" os="${SETUP_OS:-$(uname -s)}"
+  case "$agent:$PERSONAL_AGENT_MODE" in
+    hermes:local)
+      note_next_step "Hermes: run 'hermes setup' (providers), then 'hermes-setup --apply' (computer use, Kanban, approvals, skill)" ;;
+    hermes:client)
+      if [[ "$os" == Darwin ]]; then
+        note_next_step "Hermes (client): open Hermes Desktop, add a connection to your server's URL (served on your tailnet, e.g. https://<server>.<tailnet>.ts.net) and sign in; nothing runs on this Mac"
+      else
+        note_next_step "Hermes (client): open your server's Webapp URL (e.g. https://<server>.<tailnet>.ts.net) in a browser and sign in; Hermes Desktop is macOS only and nothing runs here"
+      fi ;;
+    hermes:server)
+      note_next_step "Hermes (server): 'hermes setup', then 'hermes dashboard password' (the Webapp sign-in), 'hermes config set webapp.enabled true' and 'hermes gateway install' (a systemd/launchd service). Keep it on 127.0.0.1 and publish it to your tailnet only: 'tailscale serve --bg --https=443 http://127.0.0.1:<webapp port from hermes config get webapp>'; never Funnel. Clients use Hermes Desktop or a browser" ;;
+    openclaw:local)
+      note_next_step "OpenClaw: run 'openclaw onboard --install-daemon' (models, workspace, gateway service), then 'openclaw dashboard'. Tools run on this machine unless you set up sandboxing: https://docs.openclaw.ai/gateway/sandboxing" ;;
+    openclaw:client)
+      if [[ "$os" == Darwin ]]; then
+        note_next_step "OpenClaw (client): in OpenClaw.app choose Settings > Connection > Remote and point it at your gateway (its Tailscale Serve URL, or 'ssh -N -L 18789:127.0.0.1:18789 <server>'); see https://docs.openclaw.ai/gateway/remote"
+      else
+        note_next_step "OpenClaw (client): open the gateway's Control UI at its Tailscale Serve URL, or install the CLI and set gateway.mode remote (https://docs.openclaw.ai/gateway/remote)"
+      fi ;;
+    openclaw:server)
+      note_next_step "OpenClaw (server): 'openclaw onboard --install-daemon' (a systemd user service or LaunchAgent). Keep gateway.bind loopback with gateway.auth.mode token, publish the Control UI with Tailscale Serve, and never port-forward it: https://docs.openclaw.ai/gateway/security/exposure-runbook"
+      [[ "$os" == Linux ]] && note_next_step "OpenClaw (server): 'sudo loginctl enable-linger $USER' so its user service keeps running while you're logged out" ;;
+    zeroclaw:local)
+      note_next_step "ZeroClaw: run 'zeroclaw quickstart' (provider and config), then 'zeroclaw daemon'; the dashboard is http://127.0.0.1:42617" ;;
+    zeroclaw:client)
+      note_next_step "ZeroClaw (client): pair with the server (POST /pair on its gateway with the code from its log), export ZEROCLAW_AUTH_TOKEN, then 'zerocode --connect wss://<server>:9781'" ;;
+    zeroclaw:server)
+      note_next_step "ZeroClaw (server): 'zeroclaw quickstart', then 'zeroclaw service install && zeroclaw service start'. Remote clients use WSS on port 9781, which binds 0.0.0.0 once [wss] is enabled: allow it only on your tailnet interface (e.g. 'sudo ufw allow in on tailscale0 to any port 9781')" ;;
+  esac
+}
+
+# Said once when any personal agent is installed or used
+personal_agent_policy_note() {
+  note_next_step "Personal agents run tools with your model keys and accounts. Pick providers your projects allow ('ai-policy scan' in a repo); the ai-policy hook covers Claude Code, orca-lanes and OpenCode, not these agents"
+}
+
+# OpenClaw (github.com/openclaw/openclaw): the gateway is the npm package; the
+# macOS app is a companion that needs it for a local gateway, not for a remote
+# one. Releases ship almost daily, so the pin is one that has aged a week, and
+# npm --before caps its dependency tree at the same date. Bump both together.
+OPENCLAW_VERSION="2026.11.6"
+OPENCLAW_BEFORE="2026-11-20T00:00:00Z"
 
 # Orca (github.com/happycatlabs/orca, npm "orcastrator"): dispatches Codex,
 # Claude or Cursor work as observable "lanes" for an orchestrator. Pinned: the
 # project is young (one maintainer); bump after reading its changelog. Checked
 # by npm package, not by `orca` on PATH: on Linux that is the GNOME screen reader.
 ORCA_VERSION="0.2.25"
+# 0.2.25 was published 2026-07-13; nothing in its dependency tree may be newer
+ORCA_BEFORE="2026-07-15T00:00:00Z"
 # Usage: install_orca [npm prefix]  (a prefix avoids sudo for apt's npm)
 install_orca() {
   local prefix="$1"
@@ -241,12 +352,12 @@ install_orca() {
     return 0
   fi
   if is_dry_run; then
-    echo "  [dry-run] npm install -g ${npm_prefix[*]} --ignore-scripts orcastrator@$ORCA_VERSION"
+    echo "  [dry-run] npm install -g ${npm_prefix[*]} --ignore-scripts --before $ORCA_BEFORE orcastrator@$ORCA_VERSION"
     return 0
   fi
   echo "Installing Orca $ORCA_VERSION..."
   # --ignore-scripts: it has none today; a later release can't add one silently
-  npm install -g "${npm_prefix[@]}" --ignore-scripts "orcastrator@$ORCA_VERSION" ||
+  npm install -g "${npm_prefix[@]}" --ignore-scripts --no-fund --no-audit --before "$ORCA_BEFORE" "orcastrator@$ORCA_VERSION" ||
     { note_problem "Orca: npm install of orcastrator@$ORCA_VERSION failed"; return 1; }
   note_next_step "Orca: run 'orca agents' to see which of Codex/Claude/Cursor it can drive"
 }
@@ -294,9 +405,48 @@ install_paperclip() {
   note_next_step "Paperclip: run 'paperclipai onboard --yes', then open http://127.0.0.1:3100 (keep it on loopback; never publish port 3100). Telemetry is on unless DO_NOT_TRACK=1. Back up ~/.paperclip/instances/default/secrets/master.key"
 }
 
-# Symlink src to dst unless something is already there. Never overwrites.
+# Cline CLI (github.com/cline/cline, npm "cline"): Cline's coding agent as a
+# terminal UI and headless runner. npm is its official route; the Homebrew
+# formula was deprecated on 2026-05-18 and stops at 3.0.3. The package is a Node
+# launcher plus a prebuilt binary per platform (optional dependencies), so the
+# Node version doesn't matter. Its postinstall only caches that binary for a
+# faster start (the launcher finds it without the cache), so scripts are skipped,
+# and dependencies are capped with --before. 3.0.75 stopped reading .env from the
+# launch directory, removed the CLINE_CAPTURE_* request dumps and patched undici.
+# It updates itself in the background, bypassing npm's minimum release age:
+# .zshrc exports CLINE_NO_AUTO_UPDATE=1 and the next step says to turn
+# "Auto update" off in `cline config` for launches outside a shell.
+CLINE_VERSION="3.0.75"
+CLINE_BEFORE="2026-11-22T00:00:00Z"
+# Usage: install_cline [npm prefix]  (a prefix avoids sudo for apt's npm)
+install_cline() {
+  local prefix="$1"
+  local -a npm_prefix=()
+  [[ -n "$prefix" ]] && npm_prefix=(--prefix "$prefix")
+  if command -v cline &>/dev/null; then
+    echo "Cline CLI is already installed ($(command -v cline))."
+    return 0
+  fi
+  if is_dry_run; then
+    echo "  [dry-run] npm install -g ${npm_prefix[*]} --ignore-scripts --before $CLINE_BEFORE cline@$CLINE_VERSION"
+    return 0
+  fi
+  command -v npm &>/dev/null || { note_problem "Cline CLI: npm not found (install Node.js first)"; return 1; }
+  echo "Installing Cline CLI $CLINE_VERSION..."
+  npm install -g "${npm_prefix[@]}" --ignore-scripts --no-fund --no-audit --before "$CLINE_BEFORE" \
+    "cline@$CLINE_VERSION" ||
+    { note_problem "Cline CLI: npm install of cline@$CLINE_VERSION failed"; return 1; }
+  note_next_step "Cline CLI: run 'cline auth <provider>' (or 'cline' and pick one), then in 'cline config' turn Auto update off. One-shot runs ('cline \"prompt\"') auto-approve every tool; pass --act to keep approvals. Pick a model the project's ai-policy allows: the ai-policy hook doesn't cover Cline"
+}
+
+# Symlink src to dst unless something is already there. Never overwrites, and
+# never links to a source that doesn't exist (a dangling link looks installed).
 link_if_missing() {
   local src="$1" dst="$2"
+  if [[ ! -e "$src" ]]; then
+    note_problem "link $dst: source $src is missing; not linked"
+    return 1
+  fi
   if [[ -e "$dst" || -L "$dst" ]]; then
     echo "  kept existing $dst"
     return 0
@@ -320,7 +470,7 @@ link_agent_config() {
   echo "Linking private rules and skills from $AGENT_CONFIG_DIR..."
   if is_dry_run; then
     echo "  [dry-run] Would update $AGENT_CONFIG_DIR (git pull --ff-only)"
-  elif ! git -C "$AGENT_CONFIG_DIR" pull --ff-only --quiet 2>/dev/null; then
+  elif ! git_batch -C "$AGENT_CONFIG_DIR" pull --ff-only --quiet 2>/dev/null; then
     note_problem "agent-config: could not fast-forward $AGENT_CONFIG_DIR; used it as is"
   fi
   for f in "$AGENT_CONFIG_DIR"/rules/*.md; do
@@ -366,13 +516,13 @@ install_vibe_coding() {
     # checkout as is
     if is_dry_run; then
       echo "  [dry-run] Would update $VIBE_CODING_DIR (git pull --ff-only)"
-    elif ! git -C "$VIBE_CODING_DIR" pull --ff-only --quiet 2>/dev/null; then
+    elif ! git_batch -C "$VIBE_CODING_DIR" pull --ff-only --quiet 2>/dev/null; then
       note_problem "vibe-coding: could not fast-forward $VIBE_CODING_DIR; used it as is"
     fi
   elif is_dry_run; then
     echo "  [dry-run] Would clone $VIBE_CODING_URL to $VIBE_CODING_DIR"
     return 0
-  elif ! git clone --quiet "$VIBE_CODING_URL" "$VIBE_CODING_DIR"; then
+  elif ! git_batch clone --quiet "$VIBE_CODING_URL" "$VIBE_CODING_DIR"; then
     note_problem "vibe-coding: clone of $VIBE_CODING_URL failed"
     return 1
   fi
@@ -417,9 +567,12 @@ install_vibe_coding() {
         elif is_dry_run; then
           echo "  [dry-run] Would copy the OpenCode template to ~/.config/opencode/opencode.json"
         else
-          mkdir -p "$HOME/.config/opencode"
-          cp "$repo/opencode-config/opencode.json" "$HOME/.config/opencode/opencode.json"
-          note_next_step "OpenCode: review ~/.config/opencode/opencode.json, then run 'opencode auth login'"
+          if mkdir -p "$HOME/.config/opencode" &&
+             cp "$repo/opencode-config/opencode.json" "$HOME/.config/opencode/opencode.json"; then
+            note_next_step "OpenCode: review ~/.config/opencode/opencode.json, then run 'opencode auth login'"
+          else
+            note_problem "OpenCode: could not copy the config template to ~/.config/opencode/opencode.json"
+          fi
         fi
         ;;
       *) echo "Invalid choice: $choice" ;;
@@ -450,7 +603,7 @@ ask_secrets() {
 }
 
 setup_secrets() {
-  [[ "$SETUP_SECRETS" =~ ^[Yy] ]] || return 0
+  is_yes "$SETUP_SECRETS" || return 0
   echo "Setting up encrypted secrets..."
   if is_dry_run; then
     echo "  [dry-run] Would run: $REPO_ROOT/shared/bin/secret init"
