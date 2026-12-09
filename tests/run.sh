@@ -1066,8 +1066,15 @@ if [[ "$OS" == Darwin ]]; then
   # personal agents run locally, then defaults, Proton None (10), no settings
   # (so no machine-dependent screen-lock/FileVault prompts), secrets, sync.
   MAC_ANSWERS='9,10,11,12\n2,3,4,5\n1,2,3\n1\n6\n7\n10\n10\nn\n13\n5\nn\ny\ny\n'
+  # The answers above need the Mullvad and secrets questions to be asked, so the
+  # probes see an empty machine: on a Mac that has Mullvad or secrets set up, the
+  # questions were skipped and every later answer landed one question early
+  mkdir -p "$WORK/empty-machine"
+  empty_machine() {
+    SETUP_BREW_PREFIX="" SETUP_APP_DIRS="$WORK/empty-machine" SECRETS_DIR="$WORK/empty-machine/secrets" "$@"
+  }
   mac_dry() {
-    printf "$MAC_ANSWERS" | DRY_RUN=1 /bin/bash "$REPO/macos/initial_macos_setup.sh" > "$WORK/mac.log" 2>&1 &&
+    printf "$MAC_ANSWERS" | empty_machine env DRY_RUN=1 /bin/bash "$REPO/macos/initial_macos_setup.sh" > "$WORK/mac.log" 2>&1 &&
       no_prompts_after "$WORK/mac.log" && no_invalid_choice "$WORK/mac.log" &&
       grep -q "paperclipai@" "$WORK/mac.log" && grep -qE "gastown" "$WORK/mac.log" &&
       grep -qE "ghostty" "$WORK/mac.log" && grep -qE "herdr" "$WORK/mac.log" &&
@@ -1084,7 +1091,8 @@ if [[ "$OS" == Darwin ]]; then
     # Without Homebrew a dry run must not download or run its installer
     local fake="$WORK/no-brew-bin"; mkdir -p "$fake"
     printf '#!/bin/sh\necho "$*" >> "%s/curl.log"\nexit 1\n' "$WORK" > "$fake/curl"; chmod +x "$fake/curl"
-    printf "$MAC_ANSWERS" | PATH="$fake:/usr/bin:/bin:/usr/sbin:/sbin" DRY_RUN=1 /bin/bash "$REPO/macos/initial_macos_setup.sh" > "$WORK/mac-nobrew.log" 2>&1 &&
+    printf "$MAC_ANSWERS" | empty_machine env PATH="$fake:/usr/bin:/bin:/usr/sbin:/sbin" DRY_RUN=1 /bin/bash "$REPO/macos/initial_macos_setup.sh" > "$WORK/mac-nobrew.log" 2>&1 &&
+      no_invalid_choice "$WORK/mac-nobrew.log" &&
       grep -q "Would install Homebrew" "$WORK/mac-nobrew.log" &&
       ! grep -qs "Homebrew/install" "$WORK/curl.log" &&
       grep -q '\[dry-run\] brew install --cask wave$' "$WORK/mac-nobrew.log" &&
