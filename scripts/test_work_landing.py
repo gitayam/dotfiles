@@ -184,6 +184,51 @@ class Landing(unittest.TestCase):
         self.assertEqual(len(summary["look_at"]), 1)
         self.assertIn("1 finished card left work in 1 checkout that", summary["look_at"][0])
 
+    def test_a_branch_inside_another_listed_branch_is_listed_under_it(self):
+        root = os.path.join(self.root, "carried")                                         # its own repositories: the shared ones must keep their counts
+        os.mkdir(root)
+        g(root, "init", "-q", "--bare", "-b", "main", "origin.git")
+        g(root, "init", "-q", "-b", "main", "repo")
+        repo = os.path.join(root, "repo")
+        g(repo, "remote", "add", "origin", os.path.join(root, "origin.git"))
+        commit(repo, "a.txt", "one\n", "start")
+        g(repo, "push", "-q", "-u", "origin", "main")
+        tree = {name: os.path.join(root, "wt-" + name) for name in ("inner", "outer", "twin", "dirtyin", "apart")}
+        g(repo, "worktree", "add", "-q", "-b", "inner", tree["inner"], "main")
+        commit(tree["inner"], "i.txt", "inner\n", "a card's change, pushed")
+        g(tree["inner"], "push", "-q", "origin", "inner")
+        g(repo, "worktree", "add", "-q", "-b", "outer", tree["outer"], "inner")          # an integration branch that took the card's branch in
+        commit(tree["outer"], "o.txt", "one\n", "integration, first")
+        commit(tree["outer"], "o.txt", "one\ntwo\n", "integration, second")
+        g(repo, "worktree", "add", "-q", "-b", "twin", tree["twin"], "outer")             # the same tip as the integration branch
+        g(repo, "worktree", "add", "-q", "-b", "dirtyin", tree["dirtyin"], "inner")       # inside it too, but with files in no commit
+        put(tree["dirtyin"], "d.txt", "never committed\n")
+        g(repo, "worktree", "add", "-q", "-b", "apart", tree["apart"], "main")            # unrelated work stays on its own line
+        commit(tree["apart"], "x.txt", "apart\n", "a change of its own")
+        cards = [dict(id="t_inner001", status="done", path=tree["inner"], ended=NOW - 6 * DAY),
+                 dict(id="t_outer001", status="done", path=tree["outer"], ended=NOW - 2 * HOUR),
+                 dict(id="t_twin0001", status="done", path=tree["twin"], ended=NOW - 3 * DAY),
+                 dict(id="t_dirty002", status="done", path=tree["dirtyin"], ended=NOW - 3 * DAY),
+                 dict(id="t_apart001", status="done", path=tree["apart"], ended=NOW - 3 * DAY)]
+        summary = landing.summarise(5, cards, NOW, older_than_hours=24)
+        places = {place["path"]: place for place in summary["everything"]}
+        self.assertEqual(places[tree["inner"]]["carried_by"], tree["outer"])
+        self.assertEqual(places[tree["twin"]]["carried_by"], tree["outer"])               # equal tips: the first path carries the other
+        self.assertNotIn("carried_by", places[tree["dirtyin"]])                          # files in no commit are never folded away
+        self.assertNotIn("carried_by", places[tree["apart"]])
+        self.assertEqual(places[tree["outer"]]["carries"], {"places": 2, "cards": 2, "oldest_hours": 144.0})
+        self.assertEqual((places[tree["outer"]]["class"], places[tree["outer"]]["commits"], places[tree["outer"]]["on_no_remote"]), ("local_only", 3, 2))
+        # the integration branch finished two hours ago, yet stands for a card that has waited six days
+        self.assertEqual([place["path"] for place in summary["not_on_a_default_branch"]], [tree["outer"], tree["apart"], tree["dirtyin"]])
+        self.assertIn("4 finished cards left work in 4 checkouts", summary["look_at"][0])
+        self.assertIn("2 of those checkouts are inside another checkout's branch and are listed under it, so 3 lines are left to decide", summary["look_at"][0])
+        text = landing.as_text("work", summary, "")
+        self.assertIn(f"| {tree['outer']} | branch outer | 3 commits, 0 changed files, 2 of them on no remote branch | against origin/main", text)
+        self.assertIn("| carries 2 other checkouts (2 cards, the oldest 144.0 h) | cards t_outer001 (done)", text)
+        self.assertNotIn(tree["inner"] + " ", text)
+        self.assertNotIn(tree["twin"], text)
+        self.assertIn("| branch apart | 1 commit, 0 changed files | against", text)            # all its commits are on no remote: nothing more to say
+
     def test_reading_a_checkout_writes_nothing_in_it(self):
         tree = self.trees["clean"]
         index = g(tree, "rev-parse", "--path-format=absolute", "--git-path", "index")

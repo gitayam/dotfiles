@@ -24,6 +24,13 @@ of one commit); or the default branch holds every file they touched exactly as t
 has it, or has one commit carrying the same change as all of them together (a squash of
 several). An ancestry test alone calls every squash merge unlanded.
 
+A checkout whose tip is inside the branch of another listed checkout of the same
+repository (an integration branch that merged the cards' branches) is not listed on
+its own: its landing is that branch's. It is counted under that checkout ("carries N
+other checkouts") and its age counts there. A checkout with files in no commit is
+never folded away. For a local_only checkout the line also says how many of its
+commits are on no remote branch at all, when that is fewer than all of them.
+
 The default branch is the remote's (`origin/HEAD`, else `origin/main` or
 `origin/master`) as of the last fetch: this tool never fetches, and prints how old the
 fetch is. A checkout with no remote is compared with its local `main` or `master`, and
@@ -118,12 +125,17 @@ def carried_another_way(top: str, base: str) -> bool:
     return bool(together) and together <= there
 
 
+def common_dir(top: str) -> str | None:
+    """The repository's own folder, shared by all its worktrees; None when git cannot say."""
+    code, common, _ = git(top, "rev-parse", "--git-common-dir")
+    return os.path.realpath(os.path.join(top, common)) if code == 0 and common else None
+
+
 def fetched_at(top: str) -> float | None:
     """When any worktree of this repository last fetched; None when none ever did."""
-    code, common, _ = git(top, "rev-parse", "--git-common-dir")
-    if code != 0 or not common:
+    common = common_dir(top)
+    if not common:
         return None
-    common = os.path.join(top, common)
     times = [os.path.getmtime(path) for path in [os.path.join(common, "FETCH_HEAD"), *glob.glob(os.path.join(glob.escape(common), "worktrees", "*", "FETCH_HEAD"))] if os.path.exists(path)]
     return max(times) if times else None
 
@@ -149,21 +161,30 @@ def inspect(path: str) -> dict:
     code, ahead, _ = git(top, "rev-list", "--count", f"{base}..HEAD")
     if code != 0 or not ahead.isdigit():
         return state
-    missing = int(ahead)
+    missing, lacking = int(ahead), set()
     if missing:
         code, cherry, _ = git(top, "cherry", base, "HEAD")
         if code != 0:
             return state
-        missing = sum(1 for line in cherry.splitlines() if line.startswith("+"))
+        lacking = {line.split()[1] for line in cherry.splitlines() if line.startswith("+ ")}
+        missing = len(lacking)
     if missing and carried_another_way(top, base):
         missing = 0
     state["commits"] = missing
     if missing:
-        code, refs, _ = git(top, "for-each-ref", "--contains", "HEAD", "--format=%(refname)", "refs/remotes")
+        code, refs, _ = git(top, "for-each-ref", "--contains", "HEAD", "--format=%(refname)", "refs/heads", "refs/remotes")
         if code != 0:
             return state
-        state["remote_branches"] = sum(1 for ref in refs.splitlines() if ref and not ref.endswith("/HEAD"))
+        refs = [ref for ref in refs.splitlines() if ref and not ref.endswith("/HEAD")]
+        state["remote_branches"] = sum(1 for ref in refs if ref.startswith("refs/remotes/"))
+        state["inside_branches"] = sorted(name for name in (ref[len("refs/heads/"):] for ref in refs if ref.startswith("refs/heads/")) if name != state["branch"])
+        code, head, _ = git(top, "rev-parse", "HEAD")
+        state.update(head=head if code == 0 else None, repository=common_dir(top))
         state["class"] = "pushed" if state["remote_branches"] else "local_only"
+        if state["class"] == "local_only" and not local:
+            code, alone, _ = git(top, "rev-list", "HEAD", "--not", "--remotes")
+            if code == 0:
+                state["on_no_remote"] = len(lacking & set(alone.split()))
     else:
         state["class"] = "uncommitted" if state["changed_files"] else "on_default_branch"
     return state
@@ -178,6 +199,43 @@ def load(db) -> tuple[int, list[dict]]:
     ended = ", ".join(name for name in ("completed_at", "started_at", "created_at") if name in cols) or "null"
     rows = db.execute(f"select id, status, workspace_path, coalesce({ended}, 0) from tasks where status in {FINISHED} and workspace_path is not null and workspace_path != ''")
     return finished, [dict(id=row[0], status=row[1], path=row[2], ended=row[3] or 0) for row in rows]
+
+
+def carry(places: dict[str, dict]) -> None:
+    """Fold each clean checkout whose tip is inside another listed checkout's branch under the widest such checkout.
+
+    The carried place gets `carried_by` (the carrier's path); the carrier gets `carries` (places, cards, and
+    the oldest of their ages). Two checkouts at one commit: the one with the first path carries the other.
+    """
+    listed = [place for place in places.values() if place["class"] in ("pushed", "local_only") and place.get("repository") and place.get("branch")]
+    by_branch = {(place["repository"], place["branch"]): place for place in listed}
+    carrier = {}
+    for place in listed:
+        if place.get("changed_files"):
+            continue
+        holders = [by_branch[key] for key in ((place["repository"], name) for name in place.get("inside_branches", ())) if key in by_branch]
+        holders = [other for other in holders if other is not place and (other.get("head") != place.get("head") or other["path"] < place["path"])]
+        if holders:
+            carrier[place["path"]] = min(holders, key=lambda other: (-other.get("commits", 0), other["path"]))["path"]
+    for path in sorted(carrier):
+        top, seen = path, set()
+        while top in carrier and top not in seen:
+            seen.add(top)
+            top = carrier[top]
+        if top == path or top in carrier:
+            continue
+        place, root = places[path], places[top]
+        place["carried_by"] = top
+        carries = root.setdefault("carries", dict(places=0, cards=0, oldest_hours=0.0))
+        carries.update(places=carries["places"] + 1, cards=carries["cards"] + len(place["cards"]), oldest_hours=max(carries["oldest_hours"], place["hours"]))
+    for place in places.values():
+        for key in ("inside_branches", "repository", "head"):
+            place.pop(key, None)
+
+
+def waited(place: dict) -> float:
+    """How long the work a line stands for has sat: its own age, or that of the oldest checkout it carries."""
+    return max(place["hours"], place.get("carries", {}).get("oldest_hours", 0))
 
 
 def summarise(finished: int, cards: list[dict], now: float, older_than_hours: float = 0, look=inspect) -> dict:
@@ -196,17 +254,23 @@ def summarise(finished: int, cards: list[dict], now: float, older_than_hours: fl
             place["fetched_hours"] = round((now - place["fetched_at"]) / 3600, 1)
         place.pop("fetched_at", None)
         place["cards"].sort(key=lambda card: card["id"])
+    carry(places)
     by_class = {}
     for name in sorted({place["class"] for place in places.values()}):
         of = [place for place in places.values() if place["class"] == name]
         by_class[name] = dict(places=len(of), cards=sum(len(place["cards"]) for place in of))
-    listed = sorted((place for place in places.values() if place["class"] in LISTED and place["hours"] >= older_than_hours), key=lambda place: (-place["hours"], place["path"]))
+    listed = sorted((place for place in places.values() if place["class"] in LISTED and "carried_by" not in place and waited(place) >= older_than_hours),
+                    key=lambda place: (-waited(place), place["path"]))
     stale = [place for place in places.values() if place["class"] in NOT_LANDED and place["hours"] >= 24]
     notes = []
     if stale:
         kinds = collections.Counter(place["class"] for place in stale)
+        folded = sum(1 for place in stale if "carried_by" in place)
+        lines = len({place.get("carried_by", place["path"]) for place in stale})
+        under = (f"{folded} of those checkouts {'is' if folded == 1 else 'are'} inside another checkout's branch and {'is' if folded == 1 else 'are'} listed under it, "
+                 f"so {some(lines, 'line')} {'is' if lines == 1 else 'are'} left to decide. ") if folded else ""
         notes.append(f"{some(sum(len(place['cards']) for place in stale), 'finished card')} left work in {some(len(stale), 'checkout')} that is not on a default branch and has sat for more than a day "
-                     f"(the longest {max(place['hours'] for place in stale) / 24:.1f} days): {', '.join(f'{kind} {count}' for kind, count in sorted(kinds.items()))}. "
+                     f"(the longest {max(place['hours'] for place in stale) / 24:.1f} days): {', '.join(f'{kind} {count}' for kind, count in sorted(kinds.items()))}. {under}"
                      "Done says a run ended, not that the work landed. Give each checkout an end: a request opened or merged, a decision the owner's list carries, or the work rejected and the checkout removed.")
         unfetched = [place for place in stale if not place.get("base_is_local") and place.get("fetched_hours", 24) >= 24]
         if unfetched:
@@ -225,10 +289,16 @@ def as_text(board: str, s: dict, home: str) -> str:
         if place.get("branch"):
             detail.append(f"branch {place['branch']}")
         if "commits" in place or "changed_files" in place:
-            detail.append(f"{some(place.get('commits', 0), 'commit')}, {some(place.get('changed_files', 0), 'changed file')}")
+            counts = f"{some(place.get('commits', 0), 'commit')}, {some(place.get('changed_files', 0), 'changed file')}"
+            if place.get("on_no_remote", place.get("commits", 0)) < place.get("commits", 0):
+                counts += f", {place['on_no_remote']} of them on no remote branch"
+            detail.append(counts)
         if place.get("base"):
             fetched = "local, no remote" if place.get("base_is_local") else f"fetched {place['fetched_hours']} h ago" if "fetched_hours" in place else "never fetched"
             detail.append(f"against {place['base']} ({fetched})")
+        if place.get("carries"):
+            carries = place["carries"]
+            detail.append(f"carries {some(carries['places'], 'other checkout')} ({some(carries['cards'], 'card')}, the oldest {carries['oldest_hours']} h)")
         detail.append("cards " + ", ".join(f"{card['id']} ({card['status']})" for card in place["cards"]))
         out.append(f"  {place['class']:<17} {place['hours']:>7} h | {path} | {' | '.join(detail)}")
     for note in s["look_at"]:

@@ -488,6 +488,18 @@ longer merged cleanly onto the branch it was written for. Give every checkout it
 lists an end: a request opened or merged, a decision written where the owner
 reads decisions, or the work rejected and the checkout removed.
 
+A card's checkout whose tip is already inside the branch of another listed
+checkout of the same repository, such as an integration branch that merged the
+cards' branches, has no landing of its own. It is not listed by itself: the line of
+the checkout that holds it says "carries N other checkouts" with their card count
+and the age of the oldest. When a branch held only on this machine also holds
+commits that are pushed, its line says how many are on no remote branch at all.
+A checkout with files in no commit is always listed by itself, since those files
+are in nothing else. On one board this turned 111 lines into 19: 92 card checkouts
+sat inside one local integration branch, whose line said 6 of its 356 commits were
+on no remote. Ten of the 19 were checkouts holding uncommitted files, among them
+leftovers of a history rewrite.
+
 What a refresh keeps: explicit turn budgets and delegation limits survive
 `setup_work_desktop.py`. The board limits, `kanban.auto_decompose`, each role's
 model and the worker toolsets are written again on every refresh, so a hand edit
