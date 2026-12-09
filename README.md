@@ -11,6 +11,9 @@ see [the scoped local setup](docs/opencode-local.md).
 Where each model provider's credential lives (Codex, Lumo, Beam, DeepSeek, OpenCode, local
 models) and how a remote Hermes server gets its own access: [model providers](docs/model-providers.md).
 
+The workstation bootstrap offers Wave Terminal alongside Warp. See the
+[Wave setup guide](docs/wave-terminal.md) for AI modes, encrypted keys, and widgets.
+
 ## 📁 Directory Structure
 
 The repository is organized into the following top-level directories:

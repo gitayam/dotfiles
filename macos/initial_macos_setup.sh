@@ -14,12 +14,14 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SETUP_OS=Darwin
 # Shared with linux/initial_linux_setup.sh: prompts, summary, vibe-coding, bookmarks
 source "$REPO_ROOT/shared/setup/common.sh"
 ARCH=$(uname -m)
 
 # Global variables to store user preferences
 EDITOR_CHOICES=()
+TERMINAL_CHOICES=()
 AI_CHOICES=()
 CLOUD_CHOICES=()
 PROTON_CHOICES=()
@@ -40,8 +42,9 @@ export HOMEBREW_NO_ENV_HINTS=1
 
 # Installed on every run, without a question
 TERMINAL_APPS=("coreutils" "diceware" "git" "gh" "jq" "tree" "python" "ansible" "docker" "kubectl" "gnupg" "age" "magic-wormhole" "wireguard-tools" "ocrmypdf" "pandoc" "tesseract" "clamav" "ghostscript" "imagemagick" "tmux" "mosh" "sops" "autossh" "uv" "glab" "gitleaks")
-# qBittorrent's cask was disabled on 2026-09-01 (fails Gatekeeper); Transmission replaces it
-BASE_CASKS=("element" "firefox" "obsidian" "transmission" "simplex" "tailscale-app" "signal" "docker-desktop" "warp")
+# qBittorrent's cask was disabled on 2026-09-01 (fails Gatekeeper); Transmission replaces it.
+# Warp moved to the terminals question.
+BASE_CASKS=("element" "firefox" "obsidian" "transmission" "simplex" "tailscale-app" "signal" "docker-desktop")
 
 # The app bundle each cask puts in /Applications (checked against `brew info
 # --cask --json=v2` on 2026-12-02). The menus use it to spot an app installed
@@ -98,6 +101,10 @@ cask_app() {
     signal) echo "Signal.app" ;;
     docker-desktop) echo "Docker.app" ;;
     warp) echo "Warp.app" ;;
+    wave) echo "Wave.app" ;;
+    ghostty) echo "Ghostty.app" ;;
+    hermes-desktop) echo "Hermes.app" ;;
+    openclaw) echo "OpenClaw.app" ;;
   esac
 }
 
@@ -129,6 +136,12 @@ install_formula() {
 install_cask() {
   local token="$1" extra_app="$2" info status reason replacement app
   [[ -n "$extra_app" ]] || extra_app=$(cask_app "$token")
+
+  # A dry run on a Mac without Homebrew still shows what would be installed
+  if is_dry_run && ! command -v brew &>/dev/null; then
+    echo "  [dry-run] brew install --cask $token"
+    return 0
+  fi
 
   if brew list --cask "$token" &>/dev/null; then
     echo "$token is already installed."
@@ -232,12 +245,24 @@ menu_editors() {
   menu_item "4. Claude Code (CLI)" "cmd:claude|cask:claude-code"
   menu_item "5. Codex (OpenAI, CLI)" "cmd:codex|cask:codex"
   menu_item "6. OpenCode (CLI)" "cmd:opencode|formula:opencode"
-  menu_item "7. Hermes Agent (Nous Research, CLI)" "cmd:hermes|formula:hermes-agent"
-  menu_item "8. DeepSeek Harness (desktop app, Apple Silicon only)" "cask:deepseek-harness"
-  menu_item "9. Orca (runs Codex/Claude/Cursor as observable lanes for an orchestrator; npm)" "npm:orcastrator"
-  menu_item "10. Paperclip (orchestrator: a local web UI that runs teams of agents with budgets; npm)" "npm:paperclipai"
-  menu_item "11. Gas Town (orchestrator: gt runs many Claude Code/Codex agents in tmux; Homebrew)" "formula:gastown"
+  menu_item "7. DeepSeek Harness (desktop app, Apple Silicon only)" "cask:deepseek-harness"
+  menu_item "8. Orca (runs Codex/Claude/Cursor as observable lanes for an orchestrator; npm)" "npm:orcastrator"
+  menu_item "9. Paperclip (orchestrator: a local web UI that runs teams of agents with budgets; npm)" "npm:paperclipai"
+  menu_item "10. Gas Town (orchestrator: gt runs many Claude Code/Codex agents in tmux; Homebrew)" "formula:gastown"
+  menu_item "11. Cline (CLI; terminal UI and headless runs; npm, pinned)" "cmd:cline|npm:cline"
   echo "12. None (Default)"
+  echo "   Hermes Agent, OpenClaw and ZeroClaw are in the personal agents question below."
+}
+
+# herdr is not a terminal app: it runs inside any of them and keeps agent panes
+# alive in a background server (detach, reattach, over SSH too)
+menu_terminals() {
+  echo "Which terminals would you like to install?"
+  menu_item "1. Warp" "cask:warp"
+  menu_item "2. Ghostty" "cask:ghostty"
+  menu_item "3. herdr (keeps coding-agent panes running across detaches and SSH drops; runs inside any terminal; CLI)" "cmd:herdr|formula:herdr"
+  menu_item "4. Wave Terminal (with fuzzy Tab completion for zsh)" "cask:wave" "formula:fzf" "formula:fzf-tab" "formula:zsh-autosuggestions"
+  echo "5. None (Default)"
 }
 
 menu_ai_apps() {
@@ -325,7 +350,7 @@ show_installed() {
   installed_summary "Command-line tools" "${TERMINAL_APPS[@]/#/formula:}"
   installed_summary "Apps" "${BASE_CASKS[@]/#/cask:}"
   local menu
-  for menu in menu_editors menu_vibe_coding menu_ai_apps menu_cloud_drives menu_proton menu_dfp menu_microsoft; do
+  for menu in menu_editors menu_terminals menu_personal_agents menu_vibe_coding menu_ai_apps menu_cloud_drives menu_proton menu_dfp menu_microsoft; do
     echo ""
     "$menu"
   done
@@ -351,7 +376,18 @@ gather_user_preferences() {
   menu_editors
   echo -n "Enter your choice (1-12)(Default: 12) (multiple choices separated by commas): "
   read editor_choice
-  EDITOR_CHOICES=($(parse_choices "${editor_choice:-12}"))
+  EDITOR_CHOICES=($(parse_choices "${editor_choice:-12}" 12))
+
+  echo ""
+
+  menu_terminals
+  echo -n "Enter your choice (1-5)(Default: 5) (multiple choices separated by commas): "
+  read terminal_choice
+  TERMINAL_CHOICES=($(parse_choices "${terminal_choice:-5}" 5))
+
+  echo ""
+
+  ask_personal_agents
 
   echo ""
 
@@ -363,7 +399,7 @@ gather_user_preferences() {
   menu_ai_apps
   echo -n "Enter your choice (1-7)(Default: 7) (multiple choices separated by commas): "
   read ai_choice
-  AI_CHOICES=($(parse_choices "${ai_choice:-7}"))
+  AI_CHOICES=($(parse_choices "${ai_choice:-7}" 7))
 
   echo ""
 
@@ -371,7 +407,7 @@ gather_user_preferences() {
   menu_cloud_drives
   echo -n "Enter your choice (1-10)(Default: 10) (multiple choices separated by commas): "
   read cloud_choice
-  CLOUD_CHOICES=($(parse_choices "${cloud_choice:-10}"))
+  CLOUD_CHOICES=($(parse_choices "${cloud_choice:-10}" 10))
 
   echo ""
 
@@ -379,7 +415,7 @@ gather_user_preferences() {
   menu_proton
   echo -n "Enter your choice (1-10)(Default: 10) (multiple choices separated by commas): "
   read proton_choice
-  PROTON_CHOICES=($(parse_choices "${proton_choice:-10}"))
+  PROTON_CHOICES=($(parse_choices "${proton_choice:-10}" 10))
   if has_choice 9 "${PROTON_CHOICES[@]}"; then
     PROTON_CHOICES=(1 2 3 4 5 6 7 8)
   fi
@@ -401,7 +437,7 @@ gather_user_preferences() {
   menu_dfp
   echo -n "Enter your choice (1-13)(Default: 13) (multiple choices separated by commas): "
   read dfp_choice
-  DFP_CHOICES=($(parse_choices "${dfp_choice:-13}"))
+  DFP_CHOICES=($(parse_choices "${dfp_choice:-13}" 13))
   if has_choice 12 "${DFP_CHOICES[@]}"; then
     DFP_CHOICES=(1 2 3 4 5 6 7 8 9 10 11)
   fi
@@ -412,7 +448,7 @@ gather_user_preferences() {
   menu_microsoft
   echo -n "Enter your choice (1-5)(Default: 5) (multiple choices separated by commas): "
   read microsoft_choice
-  MICROSOFT_CHOICES=($(parse_choices "${microsoft_choice:-5}"))
+  MICROSOFT_CHOICES=($(parse_choices "${microsoft_choice:-5}" 5))
 
   echo ""
 
@@ -421,7 +457,7 @@ gather_user_preferences() {
   read APPLY_SETTINGS
   APPLY_SETTINGS=${APPLY_SETTINGS:-y}
 
-  if [[ "$APPLY_SETTINGS" == "y" ]]; then
+  if is_yes "$APPLY_SETTINGS"; then
     echo ""
     echo "⚠️  Disabling remote login turns off SSH, Screen Sharing and Remote Management."
     echo "If you are connected remotely (SSH, VNC, etc.), you will lose connection!"
@@ -474,6 +510,83 @@ install_terminal_apps() {
   done
 }
 
+install_terminals() {
+  if has_choice 5 "${TERMINAL_CHOICES[@]}"; then
+    echo "No terminal selected. Skipping."
+    return
+  fi
+  for choice in "${TERMINAL_CHOICES[@]}"; do
+    case $choice in
+      1) install_cask warp ;;
+      2) install_cask ghostty ;;
+      3)
+        install_cli herdr herdr --formula
+        note_next_step "herdr: run 'herdr' in a project folder; ctrl+b q detaches, 'herdr' reattaches (https://herdr.dev/docs/quick-start/)"
+        ;;
+      4)
+        if install_cask wave Wave.app; then
+          install_formula fzf
+          install_formula fzf-tab
+          install_formula zsh-autosuggestions
+        fi
+        ;;
+      *) echo "Invalid choice: $choice" ;;
+    esac
+  done
+}
+
+# OpenClaw's gateway from npm, pinned (see OPENCLAW_VERSION in common.sh). Its
+# own postinstall sets up bundled plugins, so only openclaw's scripts may run
+# (--allow-scripts needs npm 11.16+; Homebrew's node ships newer).
+install_openclaw_cli() {
+  if command -v openclaw &>/dev/null; then
+    echo "OpenClaw is already installed ($(command -v openclaw))."
+    return 0
+  fi
+  install_formula node
+  if is_dry_run; then
+    echo "  [dry-run] npm install -g --allow-scripts=openclaw --before $OPENCLAW_BEFORE openclaw@$OPENCLAW_VERSION"
+    return 0
+  fi
+  echo "Installing OpenClaw $OPENCLAW_VERSION..."
+  npm install -g --allow-scripts=openclaw --no-fund --no-audit --before "$OPENCLAW_BEFORE" "openclaw@$OPENCLAW_VERSION" ||
+    { note_problem "OpenClaw: npm install of openclaw@$OPENCLAW_VERSION failed (needs Node 24.16+ or 26.1+, npm 11.16+)"; return 1; }
+}
+
+# The OpenClaw companion app needs macOS 26.2+
+install_openclaw_app() {
+  local major minor
+  IFS=. read -r major minor _ <<< "$(sw_vers -productVersion)"
+  if (( major < 26 || (major == 26 && ${minor:-0} < 2) )); then
+    echo "OpenClaw.app needs macOS 26.2 or later. Skipping the app."
+    return 0
+  fi
+  install_cask openclaw
+}
+
+install_personal_agents() {
+  [[ -n "$PERSONAL_AGENT_MODE" ]] || { echo "No personal agent selected. Skipping."; return 0; }
+  for choice in "${PERSONAL_AGENT_CHOICES[@]}"; do
+    case "$choice:$PERSONAL_AGENT_MODE" in
+      1:local) install_cli hermes hermes-agent --formula; install_cask hermes-desktop ;;
+      1:client) install_cask hermes-desktop ;;
+      1:server) install_cli hermes hermes-agent --formula ;;
+      2:local) install_openclaw_cli; install_openclaw_app ;;
+      2:client) install_openclaw_app ;;
+      2:server) install_openclaw_cli ;;
+      # The formula builds zeroclaw and the zerocode client
+      3:*) install_cli zeroclaw zeroclaw --formula ;;
+      *) echo "Invalid choice: $choice"; continue ;;
+    esac
+    case $choice in
+      1) personal_agent_next_steps hermes ;;
+      2) personal_agent_next_steps openclaw ;;
+      3) personal_agent_next_steps zeroclaw ;;
+    esac
+  done
+  personal_agent_policy_note
+}
+
 install_cloud_drives() {
   echo "Installing selected cloud drive apps..."
 
@@ -521,28 +634,29 @@ install_gui_apps() {
         5) install_cli codex codex --cask ;;
         6) install_cli opencode opencode --formula ;;
         7)
-          install_cli hermes hermes-agent --formula
-          note_next_step "Hermes: run 'hermes setup' (providers), then 'hermes-setup --apply' (computer use, Kanban, approvals, skill)" ;;
-        8)
           if [[ "$ARCH" == "arm64" ]]; then
             install_cask deepseek-harness
           else
             echo "DeepSeek Harness needs Apple Silicon. Skipping."
           fi
           ;;
-        9)
+        8)
           install_formula node
           install_orca
           ;;
-        10)
+        9)
           install_formula node
           install_paperclip
           ;;
-        11)
+        10)
           # Brings bd (Beads) and Dolt; tmux runs its agents
           install_formula tmux
           install_formula gastown
           note_next_step "Gas Town: gt install ~/gt --git && cd ~/gt && gt up && gt doctor. Its workers run Claude Code with permissions skipped and a daemon keeps running (gt down stops it). Homebrew ships gastown 1.1.0; 1.2.x is upstream"
+          ;;
+        11)
+          install_formula node
+          install_cline
           ;;
         *) echo "Invalid choice: $choice" ;;
       esac
@@ -587,12 +701,12 @@ install_gui_apps() {
         fi
         ;;
       8) install_cask lumo ;;
-      9) ;;
+      10) ;;
       *) echo "Invalid choice: $choice" ;;
     esac
   done
 
-  if [[ "$INSTALL_MULLVAD" == "y" ]]; then
+  if is_yes "$INSTALL_MULLVAD"; then
     echo "Installing Mullvad apps..."
     install_cask mullvad-vpn "Mullvad VPN.app"
     install_cask mullvad-browser
@@ -689,7 +803,7 @@ configure_macos_settings() {
   echo "======================================"
   echo ""
 
-  if [[ "$APPLY_SETTINGS" != "y" ]]; then
+  if ! is_yes "$APPLY_SETTINGS"; then
     echo "Skipping macOS system configuration."
     return
   fi
@@ -705,9 +819,13 @@ configure_macos_settings() {
   echo "Applying security hardening..."
   local harden_flags=(--apply)
   [[ "$DISABLE_REMOTE" =~ ^[Yy]([Ee][Ss])?$ ]] || harden_flags+=(--keep-remote)
-  local harden_output line
+  local harden_output line harden_status
   harden_output=$("$SCRIPT_DIR/harden.sh" "${harden_flags[@]}")
+  harden_status=$?
   echo "$harden_output"
+  # FAIL lines are collected below; an exit status alone (a crash) is reported too
+  [[ $harden_status -eq 0 ]] || grep -q '^FAIL' <<< "$harden_output" ||
+    note_problem "Hardening: harden.sh exited $harden_status; run $SCRIPT_DIR/harden.sh for a report"
   while IFS= read -r line; do
     case "$line" in
       # Screen lock and FileVault are handled by the last steps when chosen
@@ -781,6 +899,7 @@ configure_macos_settings() {
   else
     # systemsetup prints a harmless "### Error:-99 ... InternetServices.m" line on recent macOS
     sudo systemsetup -settimezone "$timezone" 2>&1 | grep -v '### Error:-99'
+    [[ ${PIPESTATUS[0]} -eq 0 ]] || note_problem "Timezone not set to $timezone: System Settings > General > Date & Time"
   fi
 
   # 20. Configure system-wide text and input preferences
@@ -852,10 +971,18 @@ main() {
   enable_touchid_sudo
 
   echo "Checking if Homebrew is installed..."
-  if ! command -v brew &> /dev/null; then
+  if ! command -v brew &> /dev/null && is_dry_run; then
+    echo "[dry-run] Would install Homebrew with its official installer (https://brew.sh)"
+  elif ! command -v brew &> /dev/null; then
     echo "Homebrew is not installed. Installing..."
-    # NONINTERACTIVE skips the installer's "Press RETURN"; it uses the sudo ticket above
-    NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    # Downloaded first, so a failed download never runs as an empty script that "succeeds".
+    # NONINTERACTIVE skips the installer's "Press RETURN"; it uses the sudo ticket above.
+    local brew_installer
+    brew_installer=$(mktemp)
+    if curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$brew_installer"; then
+      NONINTERACTIVE=1 /bin/bash "$brew_installer" </dev/null
+    fi
+    rm -f "$brew_installer"
     # A fresh install is not on PATH yet
     [[ -x /opt/homebrew/bin/brew ]] && eval "$(/opt/homebrew/bin/brew shellenv)"
     [[ -x /usr/local/bin/brew ]] && eval "$(/usr/local/bin/brew shellenv)"
@@ -867,6 +994,8 @@ main() {
 
   echo "Starting initial install..."
   install_terminal_apps
+  install_terminals
+  install_personal_agents
   install_cloud_drives
   install_gui_apps
   install_dfp_tools
