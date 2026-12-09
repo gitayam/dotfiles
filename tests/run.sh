@@ -1070,11 +1070,11 @@ explain_setup_log() {
   tail -n 15 "$1"
 }
 if [[ "$OS" == Darwin ]]; then
-  # Answers: editors 9,10,11 plus None (12, dropped), Ghostty+herdr+Wave plus None (5,
-  # dropped), all three
+  # Answers: editors 9,10,11 plus None (12, dropped), every terminal but Warp plus
+  # None (9, dropped), all three
   # personal agents run locally, then defaults, Proton None (10), no settings
   # (so no machine-dependent screen-lock/FileVault prompts), secrets, sync.
-  MAC_ANSWERS='9,10,11,12\n2,3,4,5\n1,2,3\n1\n6\n7\n10\n10\nn\n13\n5\nn\ny\ny\n'
+  MAC_ANSWERS='9,10,11,12\n2,3,4,5,6,7,8,9\n1,2,3\n1\n6\n7\n10\n10\nn\n13\n5\nn\ny\ny\n'
   # The answers above need the Mullvad and secrets questions to be asked, so the
   # probes see an empty machine: on a Mac that has Mullvad or secrets set up, the
   # questions were skipped and every later answer landed one question early
@@ -1112,6 +1112,10 @@ FAKE
     cask_on_its_way "$log" wave || why+=("Wave neither queued nor installed")
     grep -q "brew install fzf-tab$" "$log" || why+=("no fzf-tab install")
     grep -q "brew install zsh-autosuggestions$" "$log" || why+=("no zsh-autosuggestions install")
+    cask_on_its_way "$log" iterm2 || why+=("iTerm2 neither queued nor installed")
+    cask_on_its_way "$log" kitty || why+=("kitty neither queued nor installed")
+    cask_on_its_way "$log" cmux || why+=("cmux neither queued nor installed")
+    grep -q "brew install zellij$" "$log" || why+=("no Zellij install")
     grep -q "cline@" "$log" || why+=("no Cline install")
     ! grep -qE "^Queued warp |--cask.* warp( |$)" "$log" || why+=("Warp installed without being picked")
     cask_on_its_way "$log" hermes-desktop || why+=("Hermes Desktop neither queued nor installed")
@@ -1138,21 +1142,29 @@ FAKE
       grep -q '\[dry-run\] brew install fzf$' "$WORK/mac-nobrew.log" &&
       grep -q '\[dry-run\] brew install fzf-tab$' "$WORK/mac-nobrew.log" &&
       grep -q '\[dry-run\] brew install zsh-autosuggestions$' "$WORK/mac-nobrew.log" &&
+      grep -q '\[dry-run\] brew install --cask iterm2$' "$WORK/mac-nobrew.log" &&
+      grep -q '\[dry-run\] brew install --cask kitty$' "$WORK/mac-nobrew.log" &&
+      grep -q '\[dry-run\] brew install --cask cmux$' "$WORK/mac-nobrew.log" &&
+      grep -q '\[dry-run\] brew install zellij$' "$WORK/mac-nobrew.log" &&
       grep -q "\[dry-run\] brew install --cask hermes-desktop" "$WORK/mac-nobrew.log"
   }
   check "macOS setup dry run without Homebrew: never fetches or runs its installer" mac_dry_no_brew
 fi
 linux_dry() {
-  # Answers: editors 7,8,9 plus None (10, dropped), Ghostty+herdr+Wave plus None (5,
-  # dropped), all three personal agents as a server, defaults, no hardening, zsh yes
+  # Answers: editors 7,8,9 plus None (10, dropped), every terminal but Warp plus None
+  # (8, dropped), all three personal agents as a server, defaults, no hardening, zsh yes
   # (must still be offered), secrets, sync
-  printf '7,8,9,10\n2,3,4,5\n1,2,3\n3\n6\n3\n13\nn\ny\ny\ny\n' | env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP SHELL=/bin/bash DRY_RUN=1 bash "$REPO/linux/initial_linux_setup.sh" > "$WORK/linux.log" 2>&1 &&
+  printf '7,8,9,10\n2,3,4,5,6,7,8\n1,2,3\n3\n6\n3\n13\nn\ny\ny\ny\n' | env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP SHELL=/bin/bash DRY_RUN=1 bash "$REPO/linux/initial_linux_setup.sh" > "$WORK/linux.log" 2>&1 &&
     no_prompts_after "$WORK/linux.log" && no_invalid_choice "$WORK/linux.log" &&
     grep -q "paperclipai@" "$WORK/linux.log" && grep -q "gt 1.2.1, bd 1.0.4" "$WORK/linux.log" &&
     grep -q "herdr.dev/install.sh" "$WORK/linux.log" && grep -q "ghostty.org" "$WORK/linux.log" &&
     grep -q 'Wave Terminal is a desktop app and desktop apps are off' "$WORK/linux.log" &&
     ! grep -q 'waveterm-linux-.*\.deb' "$WORK/linux.log" &&
     ! grep -qE 'Installing (fzf|zsh-autosuggestions)\.\.\.|download fzf-tab v' "$WORK/linux.log" &&
+    grep -q 'kitty is a desktop app and desktop apps are off' "$WORK/linux.log" &&
+    grep -q 'Alacritty is a desktop app and desktop apps are off' "$WORK/linux.log" &&
+    ! grep -qE 'apt-get install .* (kitty|alacritty|ghostty)$' "$WORK/linux.log" &&
+    grep -q 'download Zellij 0\.46\.1 (zellij-.*-unknown-linux-musl\.tar\.gz), check pinned SHA-256' "$WORK/linux.log" &&
     grep -q "cline@" "$WORK/linux.log" &&
     grep -q "Hermes (server)" "$WORK/linux.log" &&
     grep -q "OPENCLAW_VERSION=2026.11.6 OPENCLAW_NO_ONBOARD=1 OPENCLAW_NO_PROMPT=1" "$WORK/linux.log" &&
@@ -1164,9 +1176,11 @@ check "Linux setup dry run: exits 0, no prompts after the questions" linux_dry
 linux_dry_desktop_uppercase() {
   # "Y" and "YES" are yes: desktop apps, Warp's repo and Mullvad must follow.
   # OpenClaw as a client installs nothing on Linux, only prints how to connect.
-  printf 'Y\n\n1,4\n2\n2\n6\n3\n\nYES\n13\nn\nn\nn\nn\n' | DISPLAY=:0 SHELL=/bin/bash DRY_RUN=1 bash "$REPO/linux/initial_linux_setup.sh" > "$WORK/linux-desktop.log" 2>&1 &&
+  printf 'Y\n\n1,4,5,6\n2\n2\n6\n3\n\nYES\n13\nn\nn\nn\nn\n' | DISPLAY=:0 SHELL=/bin/bash DRY_RUN=1 bash "$REPO/linux/initial_linux_setup.sh" > "$WORK/linux-desktop.log" 2>&1 &&
     no_prompts_after "$WORK/linux-desktop.log" && no_invalid_choice "$WORK/linux-desktop.log" &&
     grep -q "Adding Warp's apt repository" "$WORK/linux-desktop.log" &&
+    grep -qE 'apt-get install .* kitty$|^kitty is already installed' "$WORK/linux-desktop.log" &&
+    grep -qE 'apt-get install .* alacritty$|^alacritty is already installed' "$WORK/linux-desktop.log" &&
     grep -q 'waveterm-linux-.*\.deb, check pinned SHA-256, apt install Wave Terminal' "$WORK/linux-desktop.log" &&
     grep -q 'download fzf-tab v.*check pinned SHA-256' "$WORK/linux-desktop.log" &&
     grep -qE 'Installing zsh-autosuggestions\.\.\.|^zsh-autosuggestions is already installed' "$WORK/linux-desktop.log" &&
@@ -1175,6 +1189,26 @@ linux_dry_desktop_uppercase() {
     ! grep -q "openclaw.ai/install.sh" "$WORK/linux-desktop.log"
 }
 check "Linux setup dry run: Y/YES answers count as yes; client mode installs nothing" linux_dry_desktop_uppercase
+# Ghostty comes from apt only where the release packages it (Ubuntu 26.04+);
+# elsewhere it stays a next step. A fake apt-cache decides, not this machine.
+linux_ghostty_source() {
+  local d="$WORK/ghostty-apt" out
+  rm -rf "$d"; mkdir -p "$d/with" "$d/without"
+  printf '#!/bin/sh\nprintf "ghostty:\\n  Installed: (none)\\n  Candidate: 1.3.0~us1-0ubuntu1.2\\n"\n' > "$d/with/apt-cache"
+  printf '#!/bin/sh\nprintf "N: Unable to locate package %%s\\n" "$2"\n' > "$d/without/apt-cache"
+  printf '#!/bin/sh\nexit 1\n' > "$d/with/dpkg-query"
+  cp "$d/with/dpkg-query" "$d/without/dpkg-query"
+  chmod +x "$d"/*/*
+  out=$(PATH="$d/with:/usr/bin:/bin" DRY_RUN=1 bash -c '
+    source "$1"; INSTALL_DESKTOP_APPS=y; TERMINAL_CHOICES=(2); install_terminals; printf "next: %s\n" "${NEXT_STEPS[@]}"' _ "$REPO/linux/initial_linux_setup.sh" 2>&1)
+  grep -qE 'apt-get install .* ghostty$' <<< "$out" && ! grep -q '^next: Ghostty' <<< "$out" ||
+    { echo "with an apt candidate: $out"; return 1; }
+  out=$(PATH="$d/without:/usr/bin:/bin" DRY_RUN=1 bash -c '
+    source "$1"; INSTALL_DESKTOP_APPS=y; TERMINAL_CHOICES=(2); install_terminals; printf "next: %s\n" "${NEXT_STEPS[@]}"' _ "$REPO/linux/initial_linux_setup.sh" 2>&1)
+  ! grep -q 'apt-get install' <<< "$out" && grep -q '^next: Ghostty: .*ghostty.org/docs/install/binary' <<< "$out" ||
+    { echo "without an apt candidate: $out"; return 1; }
+}
+check "Linux setup: Ghostty from apt where the release has it, else the install page" linux_ghostty_source
 choices_none_dropped() {
   # shellcheck disable=SC1091
   (REPO_ROOT="$REPO"; source "$REPO/shared/setup/common.sh"
@@ -1220,21 +1254,24 @@ fake_machine() {
   mkdir -p "$d/brew/Cellar" "$d/brew/Caskroom/keepassxc" "$d/brew/opt/exiftool" "$d/brew/opt/mat2" \
     "$d/apps/Cursor.app" "$d/apps/Microsoft Word.app" "$d/apps/Mullvad VPN.app" \
     "$d/npm/orcastrator" "$d/flatpak/com.bitwarden.desktop" "$d/bin" "$d/home" \
-    "$d/brew/Caskroom/wave" "$d/apps/Hermes.app" "$d/npm/cline" "$d/home/.local/bin"
+    "$d/brew/Caskroom/wave" "$d/apps/Hermes.app" "$d/npm/cline" "$d/home/.local/bin" \
+    "$d/brew/Caskroom/kitty" "$d/apps/iTerm.app" "$d/brew/opt/zellij"
   echo '{}' > "$d/npm/orcastrator/package.json"
   echo '{}' > "$d/npm/cline/package.json"
   # herdr where its Linux installer puts it (not on PATH); ZeroClaw's client only
   printf '#!/bin/sh\n' > "$d/home/.local/bin/herdr"
+  printf '#!/bin/sh\n' > "$d/home/.local/bin/zellij"
   printf '#!/bin/sh\n' > "$d/bin/zerocode"
   # dpkg-query knows two packages; gt is the only orchestrator binary present
-  printf '#!/bin/sh\ncase "$3" in keepassxc|lynis|warp-terminal) printf "install ok installed";; *) exit 1;; esac\n' > "$d/bin/dpkg-query"
+  printf '#!/bin/sh\ncase "$3" in keepassxc|lynis|warp-terminal|alacritty) printf "install ok installed";; *) exit 1;; esac\n' > "$d/bin/dpkg-query"
   printf '#!/bin/sh\n' > "$d/bin/gt"
   # If --installed ever fell through to the installer, it would meet these
   # instead of the real sudo, Homebrew and downloads
   printf '#!/bin/sh\nexit 1\n' > "$d/bin/sudo"
   printf '#!/bin/sh\nexit 1\n' > "$d/bin/curl"
   printf '#!/bin/sh\nexit 0\n' > "$d/bin/brew"
-  chmod +x "$d/bin/dpkg-query" "$d/bin/gt" "$d/bin/sudo" "$d/bin/curl" "$d/bin/brew" "$d/bin/zerocode" "$d/home/.local/bin/herdr"
+  chmod +x "$d/bin/dpkg-query" "$d/bin/gt" "$d/bin/sudo" "$d/bin/curl" "$d/bin/brew" "$d/bin/zerocode" "$d/home/.local/bin/herdr" \
+    "$d/home/.local/bin/zellij"
   echo "$d"
 }
 # on_fake DIR COMMAND...: run with every probe pointed at the fake machine
@@ -1291,6 +1328,11 @@ mac_installed() {
   grep -qx "4. Wave Terminal (with fuzzy Tab completion for zsh)  \[partly installed; missing: fzf fzf-tab zsh-autosuggestions\]" <<< "$out" ||
     { echo "Wave not partly marked"; return 1; }
   grep -qx "Which terminals would you like to install?" <<< "$out" || { echo "terminals menu missing"; return 1; }
+  grep -q "^5\. iTerm2 .*\[installed\]" <<< "$out" || { echo "iTerm.app not marked"; return 1; }
+  grep -q "^6\. kitty .*\[installed\]" <<< "$out" || { echo "kitty cask not marked"; return 1; }
+  grep -qE "^7\. cmux .*macOS 14\+\)$" <<< "$out" || { echo "cmux marked or missing"; return 1; }
+  grep -q "^8\. Zellij .*\[installed\]" <<< "$out" || { echo "Zellij formula not marked"; return 1; }
+  grep -qx "9. None (Default)" <<< "$out" || { echo "None is not item 9"; return 1; }
   grep -q "^1\. Hermes Agent .*\[installed\]" <<< "$out" || { echo "Hermes Desktop not marked"; return 1; }
   grep -qE "^2\. OpenClaw .*Node\)$" <<< "$out" || { echo "OpenClaw marked or missing"; return 1; }
   grep -q "^3\. ZeroClaw .*\[installed\]" <<< "$out" || { echo "ZeroClaw client not marked"; return 1; }
@@ -1310,6 +1352,10 @@ linux_installed() {
   grep -q "^1\. Warp .*\[installed\]" <<< "$out" || { echo "Warp deb not marked"; return 1; }
   grep -q "^3\. herdr .*\[installed\]" <<< "$out" || { echo "herdr in ~/.local/bin not marked"; return 1; }
   grep -qE "^4\. Wave Terminal .*desktop only\)$" <<< "$out" || { echo "Wave marked or missing"; return 1; }
+  grep -qE "^5\. kitty .*desktop only\)$" <<< "$out" || { echo "kitty marked or missing"; return 1; }
+  grep -q "^6\. Alacritty .*\[installed\]" <<< "$out" || { echo "Alacritty deb not marked"; return 1; }
+  grep -q "^7\. Zellij .*\[installed\]" <<< "$out" || { echo "Zellij in ~/.local/bin not marked"; return 1; }
+  grep -qx "8. None (Default)" <<< "$out" || { echo "None is not item 8"; return 1; }
   grep -qE "^1\. Hermes Agent .*Python\)$" <<< "$out" || { echo "Hermes marked on Linux by a macOS probe"; return 1; }
   grep -q "^3\. ZeroClaw .*\[installed\]" <<< "$out" || { echo "ZeroClaw client not marked"; return 1; }
   grep -qx "3. Claude Code (CLI)" <<< "$out" || { echo "Claude Code marked or missing"; return 1; }

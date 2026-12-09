@@ -92,6 +92,13 @@ is_deb_installed() {
   dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"
 }
 
+# True when this release's apt repos offer the package (after one apt update)
+apt_has_candidate() {
+  command -v apt-cache &>/dev/null || return 1
+  apt_update_once >/dev/null 2>&1
+  apt-cache policy "$1" 2>/dev/null | grep -qE '^ *Candidate: [0-9]'
+}
+
 # Install apt packages one at a time, so one missing name (packages differ
 # between Debian and Ubuntu releases) doesn't block the rest.
 apt_install() {
@@ -317,8 +324,64 @@ install_wave_completion() {
   return 1
 }
 
+# Ghostty publishes no Linux package; Ubuntu packages it from 26.04 on. Use
+# that when apt has it, otherwise point at Ghostty's list of distro packages.
+install_ghostty() {
+  if is_deb_installed ghostty || command -v ghostty &>/dev/null; then
+    echo "Ghostty is already installed."
+    return 0
+  fi
+  if apt_has_candidate ghostty; then
+    apt_install ghostty
+  else
+    note_next_step "Ghostty: not in this release's apt repos and no official Linux package; pick your distro's from https://ghostty.org/docs/install/binary"
+  fi
+}
+
+# Zellij (github.com/zellij-org/zellij): no Debian/Ubuntu package, so the pinned
+# static (musl) release tarball, checked against the SHA-256 recorded here (the
+# release's asset digests; the binary inside matched the release's .sha256sum
+# files on 2026-12-09). Installed to ~/.local/bin, no sudo.
+ZELLIJ_VERSION="0.46.1"
+zellij_sha256() {
+  case "$1" in
+    zellij-x86_64-unknown-linux-musl.tar.gz) echo 1633211357c236053b51d1ae6415c23f7ff71aaae8e087315e499ceca1b17fa4 ;;
+    zellij-aarch64-unknown-linux-musl.tar.gz) echo 5371af1eae34a22da0fdc0a2d4c4bff648e3e75345adb341f14d93d678487c5c ;;
+  esac
+}
+install_zellij() {
+  local triple name sum tmp bin="$HOME/.local/bin"
+  if command -v zellij &>/dev/null || [[ -x "$bin/zellij" ]]; then
+    echo "Zellij is already installed."
+    return 0
+  fi
+  case "$(uname -m)" in
+    x86_64|amd64) triple=x86_64-unknown-linux-musl ;;
+    aarch64|arm64) triple=aarch64-unknown-linux-musl ;;
+    *) note_next_step "Zellij: no pinned build for $(uname -m); see https://zellij.dev/documentation/installation"; return 1 ;;
+  esac
+  name="zellij-$triple.tar.gz"
+  sum=$(zellij_sha256 "$name")
+  if is_dry_run; then
+    echo "  [dry-run] download Zellij $ZELLIJ_VERSION ($name), check pinned SHA-256, install zellij to ~/.local/bin"
+    return 0
+  fi
+  tmp=$(mktemp -d) || { note_problem "Zellij: could not create a temporary directory"; return 1; }
+  if curl -fsSL "https://github.com/zellij-org/zellij/releases/download/v$ZELLIJ_VERSION/$name" -o "$tmp/$name" &&
+     echo "$sum  $tmp/$name" | sha256sum --check --status - &&
+     tar -xzf "$tmp/$name" -C "$tmp" zellij &&
+     install -D -m 0755 "$tmp/zellij" "$bin/zellij"; then
+    echo "Installed Zellij $ZELLIJ_VERSION to ~/.local/bin."
+    rm -rf "$tmp"
+    return 0
+  fi
+  rm -rf "$tmp"
+  note_problem "Zellij $ZELLIJ_VERSION: download, checksum verification or install failed; not installed"
+  return 1
+}
+
 install_terminals() {
-  if has_choice 5 "${TERMINAL_CHOICES[@]}"; then
+  if has_choice 8 "${TERMINAL_CHOICES[@]}"; then
     echo "No terminal selected. Skipping."
     return
   fi
@@ -331,7 +394,13 @@ install_terminals() {
           echo "Warp is a desktop app and desktop apps are off. Skipping."
         fi
         ;;
-      2) note_next_step "Ghostty: no official Linux package; pick your distro's from https://ghostty.org/docs/install/binary" ;;
+      2)
+        if is_yes "$INSTALL_DESKTOP_APPS"; then
+          install_ghostty
+        else
+          note_next_step "Ghostty: desktop apps are off; on a desktop, Ubuntu 26.04+ has 'apt install ghostty', otherwise see https://ghostty.org/docs/install/binary"
+        fi
+        ;;
       3)
         # The installer checks the binary against the SHA-256 in herdr.dev/latest.json; ~/.local/bin, no sudo
         run_vendor_installer "herdr" herdr https://herdr.dev/install.sh sh
@@ -343,6 +412,19 @@ install_terminals() {
         else
           echo "Wave Terminal is a desktop app and desktop apps are off. Skipping."
         fi
+        ;;
+      5|6)
+        local label=kitty pkg=kitty
+        [[ "$choice" == 6 ]] && label=Alacritty pkg=alacritty
+        if is_yes "$INSTALL_DESKTOP_APPS"; then
+          apt_install "$pkg"
+        else
+          echo "$label is a desktop app and desktop apps are off. Skipping."
+        fi
+        ;;
+      7)
+        install_zellij
+        note_next_step "Zellij: run 'zellij' (or 'zellij attach -c work'); ctrl+o d detaches, 'zellij attach' reattaches (https://zellij.dev/documentation/)"
         ;;
       *) echo "Invalid choice: $choice" ;;
     esac
@@ -414,11 +496,16 @@ menu_terminals() {
   [[ "$data_home" == /* ]] || data_home="$HOME/.local/share"
   echo "Which terminals would you like to install?"
   menu_item "1. Warp (Warp's signed apt repository; desktop only)" "deb:warp-terminal"
-  menu_item "2. Ghostty (no official Linux package; prints the install page)" "cmd:ghostty"
+  menu_item "2. Ghostty (Ubuntu 26.04+ apt; otherwise prints the install page; desktop only)" "cmd:ghostty|deb:ghostty"
   menu_item "3. herdr (keeps coding-agent panes running across detaches and SSH drops; runs inside any terminal; CLI)" "cmd:herdr|path:$HOME/.local/bin/herdr"
   menu_item "4. Wave Terminal (verified release package, fuzzy Tab completion for zsh; desktop only)" \
     "deb:waveterm" "deb:fzf" "deb:zsh-autosuggestions" "path:$data_home/dotfiles/fzf-tab/fzf-tab.zsh"
-  echo "5. None (Default)"
+  menu_item "5. kitty (GPU, splits and layouts, scriptable remote control; distro package; desktop only)" "deb:kitty|cmd:kitty"
+  menu_item "6. Alacritty (minimal GPU terminal; pair it with Zellij or tmux; distro package; desktop only)" "deb:alacritty|cmd:alacritty"
+  menu_item "7. Zellij (multiplexer: layouts and sessions that survive disconnects; runs inside any terminal; pinned release; CLI)" \
+    "cmd:zellij|path:$HOME/.local/bin/zellij"
+  echo "8. None (Default)"
+  echo "   Why these and not others: docs/terminals.md"
 }
 
 # ChatGPT, Claude and Perplexity have no Linux desktop app
@@ -525,9 +612,9 @@ gather_user_preferences() {
   echo ""
 
   menu_terminals
-  echo -n "Enter your choice (1-5)(Default: 5) (multiple choices separated by commas): "
+  echo -n "Enter your choice (1-8)(Default: 8) (multiple choices separated by commas): "
   read terminal_choice
-  TERMINAL_CHOICES=($(parse_choices "${terminal_choice:-5}" 5))
+  TERMINAL_CHOICES=($(parse_choices "${terminal_choice:-8}" 8))
 
   echo ""
   ask_personal_agents

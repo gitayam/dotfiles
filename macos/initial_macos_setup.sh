@@ -103,6 +103,9 @@ cask_app() {
     warp) echo "Warp.app" ;;
     wave) echo "Wave.app" ;;
     ghostty) echo "Ghostty.app" ;;
+    iterm2) echo "iTerm.app" ;;
+    kitty) echo "kitty.app" ;;
+    cmux) echo "cmux.app" ;;
     hermes-desktop) echo "Hermes.app" ;;
     openclaw) echo "OpenClaw.app" ;;
   esac
@@ -262,7 +265,12 @@ menu_terminals() {
   menu_item "2. Ghostty" "cask:ghostty"
   menu_item "3. herdr (keeps coding-agent panes running across detaches and SSH drops; runs inside any terminal; CLI)" "cmd:herdr|formula:herdr"
   menu_item "4. Wave Terminal (with fuzzy Tab completion for zsh)" "cask:wave" "formula:fzf" "formula:fzf-tab" "formula:zsh-autosuggestions"
-  echo "5. None (Default)"
+  menu_item "5. iTerm2 (native macOS; tmux integration, Python API)" "cask:iterm2"
+  menu_item "6. kitty (GPU, splits and layouts, scriptable remote control)" "cask:kitty"
+  menu_item "7. cmux (Ghostty-based; vertical tabs and notifications for coding agents; macOS 14+)" "cask:cmux"
+  menu_item "8. Zellij (multiplexer: layouts and sessions that survive disconnects; runs inside any terminal; CLI)" "cmd:zellij|formula:zellij"
+  echo "9. None (Default)"
+  echo "   Why these and not others: docs/terminals.md"
 }
 
 menu_ai_apps() {
@@ -381,9 +389,9 @@ gather_user_preferences() {
   echo ""
 
   menu_terminals
-  echo -n "Enter your choice (1-5)(Default: 5) (multiple choices separated by commas): "
+  echo -n "Enter your choice (1-9)(Default: 9) (multiple choices separated by commas): "
   read terminal_choice
-  TERMINAL_CHOICES=($(parse_choices "${terminal_choice:-5}" 5))
+  TERMINAL_CHOICES=($(parse_choices "${terminal_choice:-9}" 9))
 
   echo ""
 
@@ -511,7 +519,7 @@ install_terminal_apps() {
 }
 
 install_terminals() {
-  if has_choice 5 "${TERMINAL_CHOICES[@]}"; then
+  if has_choice 9 "${TERMINAL_CHOICES[@]}"; then
     echo "No terminal selected. Skipping."
     return
   fi
@@ -530,6 +538,10 @@ install_terminals() {
           install_formula zsh-autosuggestions
         fi
         ;;
+      5) install_cask iterm2 ;;
+      6) install_cask kitty ;;
+      7) install_cask cmux ;;
+      8) install_cli zellij zellij --formula ;;
       *) echo "Invalid choice: $choice" ;;
     esac
   done
