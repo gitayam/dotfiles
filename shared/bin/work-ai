@@ -70,7 +70,7 @@ def clean_env(cfg):
     for key in list(env):
         if key.startswith(('ANTHROPIC_', 'OPENAI_', 'OPENROUTER_', 'MISTRAL_',
                            'DEEPSEEK_', 'GEMINI_', 'GOOGLE_API_', 'DASHSCOPE_',
-                           'CLAUDE_CODE_')):
+                           'CLAUDE_CODE_', 'OPENCODE_', 'VIBE_', 'DSH_')):
             env.pop(key)
     env.pop('HERMES_HOME', None)
     env.pop('HERMES_PROFILE', None)
@@ -99,6 +99,89 @@ def model_env(cfg, key, env):
         env['CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT'] = '1'
         env['CLAUDE_CODE_MAX_OUTPUT_TOKENS'] = str(route['context']//6)
     return env
+
+
+# zf-qwen: the local model in a harness the operator picks. Claude Code stays the default.
+HARNESSES = [('claude', 'Claude Code'), ('opencode', 'OpenCode'), ('dsh', 'DeepSeek Harness'),
+             ('vibe', 'Mistral Vibe')]
+HARNESS_ALIASES = {'claude-code': 'claude', 'cc': 'claude', 'oc': 'opencode', 'deepseek': 'dsh',
+                   'deepseek-harness': 'dsh', 'mistral': 'vibe', 'mistral-vibe': 'vibe'}
+
+
+def harness_command(cfg, name):
+    return cfg['claude'] if name == 'claude' else (cfg.get('harnesses') or {}).get(name)
+
+
+def harness_menu(cfg):
+    """Ask a person at a terminal which harness to run the local model in."""
+    print(f"Run {cfg['routes']['local']['model']} (this Mac) in:")
+    for i, (name, label) in enumerate(HARNESSES, 1):
+        missing = not Path(harness_command(cfg, name) or '/nonexistent').exists()
+        print(f'  {i}) {label}' + ('  (not installed)' if missing else ''))
+    while True:
+        try:
+            answer = input(f'Choose 1-{len(HARNESSES)}, Enter for 1, q to quit: ').strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            raise SystemExit(130)
+        if answer in {'q', 'quit'}:
+            raise SystemExit(0)
+        if not answer:
+            return 'claude'
+        if answer.isdigit() and 1 <= int(answer) <= len(HARNESSES):
+            return HARNESSES[int(answer) - 1][0]
+        if HARNESS_ALIASES.get(answer, answer) in dict(HARNESSES):
+            return HARNESS_ALIASES.get(answer, answer)
+        print('Type a number from the list, or q to quit.')
+
+
+def choose_harness(cfg, args):
+    """--harness NAME or ZF_HARNESS picks one; no arguments at a terminal shows the menu;
+    anything else (scripts, agents, -p) keeps Claude Code."""
+    if args and args[0].split('=', 1)[0] == '--harness':
+        if '=' in args[0]:
+            name, args = args[0].split('=', 1)[1], args[1:]
+        elif len(args) > 1:
+            name, args = args[1], args[2:]
+        else:
+            raise LauncherError('--harness needs a name: claude, opencode, dsh or vibe.')
+    elif os.environ.get('ZF_HARNESS'):
+        name = os.environ['ZF_HARNESS']
+    elif not args and sys.stdin.isatty() and sys.stdout.isatty():
+        name = harness_menu(cfg)
+    else:
+        name = 'claude'
+    name = HARNESS_ALIASES.get(name.strip().lower(), name.strip().lower())
+    labels = dict(HARNESSES)
+    if name not in labels:
+        raise LauncherError('Unknown harness; use claude, opencode, dsh or vibe.')
+    command = harness_command(cfg, name)
+    if name != 'claude' and (not command or not Path(command).exists()):
+        raise LauncherError(f'{labels[name]} is not installed on this Mac.')
+    return name, command, args
+
+
+def harness_launch(cfg, name, env):
+    """Point a non-Claude harness at the local route only, through the home setup wrote for it.
+    Returns the arguments that go before the operator's own."""
+    home = Path(cfg['workspace']) / '.workstation' / 'harness' / name
+    if name == 'opencode':
+        if not (home / 'config/opencode/opencode.json').is_file():
+            raise LauncherError('The OpenCode home is missing; run setup_work_hermes.py --apply.')
+        for var, sub in [('XDG_CONFIG_HOME', 'config'), ('XDG_DATA_HOME', 'data'),
+                         ('XDG_STATE_HOME', 'state'), ('XDG_CACHE_HOME', 'cache')]:
+            env[var] = str(home / sub)
+        env.update({'OPENCODE_DISABLE_AUTOUPDATE': '1', 'OPENCODE_DISABLE_MODELS_FETCH': '1',
+                    'OPENCODE_DISABLE_FREE_MODELS': '1'})
+        # A private server: the shared background service runs with the personal configuration.
+        return ['--standalone']
+    if name == 'vibe':
+        if not (home / 'config.toml').is_file():
+            raise LauncherError('The Vibe home is missing; run setup_work_hermes.py --apply.')
+        env.update({'VIBE_HOME': str(home), 'ZF_LOCAL_API_KEY': 'selfhosted',
+                    'VIBE_ENABLE_TELEMETRY': 'false'})
+        return []
+    raise LauncherError('This harness is not configured for the local model yet.')
 
 
 def request(url, payload=None, key='selfhosted', timeout=180):
@@ -203,6 +286,11 @@ def main():
             return 2
         model_env(cfg, key, env)
         os.execve(cfg['orca'], [cfg['orca'], *args], env)
+    if name == 'zf-qwen':
+        harness, command, args = choose_harness(cfg, args)
+        if harness != 'claude':
+            before = harness_launch(cfg, harness, env)
+            os.execve(command, [command, *before, *args], env)
     if key:
         model_env(cfg, key, env)
         os.execve(cfg['claude'], [cfg['claude'], *args], env)

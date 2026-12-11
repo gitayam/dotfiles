@@ -190,7 +190,10 @@ class WorkRoutes(unittest.TestCase):
     def test_new_and_legacy_cli_aliases_pin_every_claude_model_tier(self):
         cfg=dict(CFG,claude='/approved/claude')
         for alias,key in [('zf-server1','1'),('zf-z1','1'),('zf-server2','2'),('zf-z2','2'),('zf-local','local'),('zf-qwen','local')]:
-            with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',[alias]),patch.object(ai.os,'execve',side_effect=RuntimeError('captured')) as run:
+            # Not at a terminal, so zf-qwen keeps Claude Code without asking.
+            with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',[alias]),patch.object(ai.os,'execve',side_effect=RuntimeError('captured')) as run,\
+                 patch.object(ai.sys.stdin,'isatty',return_value=False),patch.dict(os.environ,{},clear=False):
+                os.environ.pop('ZF_HARNESS',None)
                 with self.assertRaisesRegex(RuntimeError,'captured'):ai.main()
             env=run.call_args.args[2]
             self.assertEqual(env['ANTHROPIC_BASE_URL'],ROUTES[key]['url'].removesuffix('/v1'))
@@ -201,6 +204,69 @@ class WorkRoutes(unittest.TestCase):
             with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',['zf-zq',route,'synthetic']),patch.object(ai,'request',return_value={'choices':[{'message':{'content':'ok'}}]}) as req,redirect_stdout(io.StringIO()):
                 self.assertEqual(ai.main(),0)
             self.assertEqual(req.call_args.args[1]['model'],ROUTES[key]['model'])
+
+    def test_harness_homes_point_only_at_the_local_route(self):
+        import tomllib
+        route=dict(ROUTES['local'],name='Work Mac Qwen',model='qwen4-35b-a3b')
+        files=setup.harness_files(route,Path('/w/.workstation'))
+        oc=json.loads(files[Path('/w/.workstation/harness/opencode/config/opencode/opencode.json')])
+        self.assertEqual((oc['model'],oc['small_model'],oc['enabled_providers']),('local/qwen4-35b-a3b','local/qwen4-35b-a3b',['local']))
+        self.assertEqual(list(oc['provider']),['local'])
+        self.assertEqual(oc['provider']['local']['options']['baseURL'],'http://127.0.0.1:8080/v1')
+        self.assertEqual((oc['share'],oc['autoupdate']),('disabled',False))
+        vibe=tomllib.loads(files[Path('/w/.workstation/harness/vibe/config.toml')])
+        self.assertEqual([p['api_base'] for p in vibe['providers']],['http://127.0.0.1:8080/v1'])
+        self.assertEqual((vibe['active_model'],vibe['allowed_models']),('local',['qwen4-35b-a3b']))
+        for flag in ['enable_telemetry','enable_update_checks','enable_auto_update','enable_builtin_models',
+                     'experimental_enable_remote_plugins','experimental_enable_mistral_mcp_connector']:
+            self.assertIs(vibe[flag],False,flag)
+        self.assertIs(vibe['experiments']['enable'],False)
+        self.assertEqual(set(vibe['utility_models'].values()),{'local'})
+        self.assertEqual(vibe['models'][0]['max_context_length'],131072)
+
+    def test_zf_qwen_harness_choice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);bins={}
+            for name in ['claude','opencode','vibe']:
+                bins[name]=root/'bin'/name;bins[name].parent.mkdir(exist_ok=True);bins[name].write_text('');bins[name].chmod(0o700)
+            for rel in ['opencode/config/opencode/opencode.json','vibe/config.toml']:
+                f=root/'company/.workstation/harness'/rel;f.parent.mkdir(parents=True);f.write_text('x')
+            cfg=dict(CFG,workspace=str(root/'company'),claude=str(bins['claude']),
+                     harnesses={'opencode':str(bins['opencode']),'vibe':str(bins['vibe']),'dsh':str(root/'absent/dsh')})
+            def launch(argv,tty=False,answers=(),env=None):
+                # stdout is redirected first, so the isatty patch lands on the stream main() sees.
+                with redirect_stdout(io.StringIO()),patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',argv),\
+                     patch.object(ai.os,'execve',side_effect=RuntimeError('captured')) as run,\
+                     patch.object(ai.sys.stdin,'isatty',return_value=tty),patch.object(ai.sys.stdout,'isatty',return_value=tty),\
+                     patch('builtins.input',side_effect=list(answers)),\
+                     patch.dict(os.environ,{'OPENAI_API_KEY':'personal','VIBE_HOME':'/personal','OPENCODE_CONFIG':'/personal',**(env or {})}):
+                    os.environ.pop('ZF_HARNESS',None) if not env else None
+                    with self.assertRaisesRegex(RuntimeError,'captured'):ai.main()
+                return run.call_args.args
+            # A person at a terminal picks from the menu; Enter keeps Claude Code.
+            cmd,argv,env=launch(['zf-qwen'],tty=True,answers=['2'])
+            self.assertEqual((cmd,argv),(str(bins['opencode']),[str(bins['opencode']),'--standalone']))
+            self.assertEqual(env['XDG_CONFIG_HOME'],str(root/'company/.workstation/harness/opencode/config'))
+            self.assertNotIn('OPENAI_API_KEY',env);self.assertNotIn('OPENCODE_CONFIG',env)
+            cmd,argv,env=launch(['zf-qwen'],tty=True,answers=['nine','4'])
+            self.assertEqual(cmd,str(bins['vibe']))
+            self.assertEqual((env['VIBE_HOME'],env['ZF_LOCAL_API_KEY']),(str(root/'company/.workstation/harness/vibe'),'selfhosted'))
+            cmd,argv,env=launch(['zf-qwen'],tty=True,answers=[''])
+            self.assertEqual((cmd,env['ANTHROPIC_MODEL']),(str(bins['claude']),'gemma-4-26b-a4b'))
+            # Named on the command line or in ZF_HARNESS: no menu, arguments pass through.
+            cmd,argv,env=launch(['zf-qwen','--harness','oc','/some/repo'])
+            self.assertEqual(argv,[str(bins['opencode']),'--standalone','/some/repo'])
+            cmd,argv,env=launch(['zf-qwen','-p','fix it'],env={'ZF_HARNESS':'mistral-vibe'})
+            self.assertEqual(argv,[str(bins['vibe']),'-p','fix it'])
+            # Scripts and agents keep Claude Code; zf-local never asks.
+            cmd,argv,env=launch(['zf-qwen','-p','fix it'],tty=True)
+            self.assertEqual(argv,[str(bins['claude']),'-p','fix it'])
+            cmd,argv,env=launch(['zf-local'],tty=True)
+            self.assertEqual(cmd,str(bins['claude']))
+            for bad,message in [(['zf-qwen','--harness','dsh'],'not installed'),(['zf-qwen','--harness','gemini'],'Unknown harness'),
+                                (['zf-qwen','--harness'],'needs a name')]:
+                with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',bad):
+                    with self.assertRaisesRegex(ai.LauncherError,message):ai.main()
 
     def test_existing_tailscale_cli_is_opt_in_and_preserves_other_installations(self):
         with tempfile.TemporaryDirectory() as tmp:

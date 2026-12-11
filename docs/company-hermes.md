@@ -44,7 +44,8 @@ Refresh directly with `--from-config ~/zenithflow/.workstation/config.json --app
 | Launcher | Purpose |
 | --- | --- |
 | `hermes-zenithflow` | Company Hermes coordinator; the local model (Qwen 4) by default |
-| `zf-local`, `zf-qwen` | Real Claude Code using the work Mac's local Qwen 4 |
+| `zf-local` | Real Claude Code using the work Mac's local Qwen 4 |
+| `zf-qwen` | The local Qwen 4 in a harness you pick: at a terminal with no arguments it asks (Claude Code, OpenCode, DeepSeek Harness, Mistral Vibe; Enter keeps Claude Code). `--harness NAME` or `ZF_HARNESS` picks without asking; with arguments and no choice it is Claude Code, as scripts expect |
 | `zf-server1`, `zf-server2` | Real Claude Code on organization GLM / gpt-oss servers |
 | `zf-claude` | Real Claude Code using the company Enterprise login |
 | `zf-zq local\|1\|2 "prompt"` | Direct model request |
@@ -670,6 +671,25 @@ with both 131,072-token slots. On the
 against Gemma's 2. Two answers thought past 20,000 tokens and hit the output cap,
 while every accepted answer thought for under about 15,000: hence the 16,384-token
 thinking budget. AnyJev runs on it with `DECIDE_MODEL_FAMILIES=gemma,qwen`.
+
+`zf-qwen`'s other harnesses each get their own home under
+`<workspace>/.workstation/harness/`, written by `setup_work_hermes.py`, so no personal
+provider, key, session or plugin loads:
+
+- **OpenCode** runs `--standalone` (the shared background service carries the personal
+  configuration) with its own `XDG_*` folders, a config whose only provider is the local
+  route (`enabled_providers: ["local"]`, sharing and updates off, the models list not
+  fetched) and the ai-policy plugin linked in.
+- **Mistral Vibe** runs with `VIBE_HOME` set to its own folder: telemetry, update checks,
+  experiments, built-in models, remote plugins and the Mistral connectors are off, and
+  titles and approvals use the local model too.
+- The launcher drops `OPENAI_*`, `MISTRAL_*`, `DEEPSEEK_*`, `OPENCODE_*`, `VIBE_*` and
+  `DSH_*` from the environment first.
+
+Checked on December 10, 2026 with OpenCode 2.4.6 and Vibe 3.2.2: each fixed a planted bug
+through `zf-qwen --harness ...` (test rerun independently, only the fixed file changed),
+and a once-a-second sample of the process tree's sockets showed only loopback. A
+short-lived connection between samples would not show; that is the limit of this check.
 
 AnyJev 0.3.0's training-free `Decider` can use the same llama-server through the
 tested native token-logprob adapter maintained in the private infrastructure

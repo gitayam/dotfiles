@@ -26,6 +26,65 @@ COMPANY_ROLES = {'zf-planner','zf-developer','zf-reviewer'}
 # Qwen 4 replaced Gemma on 2026-12-10 (owner's decision; ai-policy allows Qwen only on a
 # self-hosted endpoint for ZenithFlow). Gemma stays selectable for a rollback.
 LOCAL_MODELS = {'qwen':('Work Mac Qwen','qwen4-35b-a3b'),'gemma':('Work Mac Gemma','gemma-4-26b-a4b')}
+# zf-qwen can start the local model in another harness. Each gets its own home under
+# <workspace>/.workstation/harness, written here, so no personal provider, key, session or
+# plugin loads, and its telemetry, update checks and remote features are off.
+DSH='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
+
+
+def harness_files(route,state):
+    """{path: text} for the OpenCode and Mistral Vibe homes that zf-qwen uses."""
+    base=state/'harness'
+    model,url,context=route['model'],route['url'],route['context']
+    output=min(32768,context//4)
+    opencode={'$schema':'https://opencode.ai/config.json','model':f'local/{model}','small_model':f'local/{model}',
+              'enabled_providers':['local'],'share':'disabled','autoupdate':False,
+              'provider':{'local':{'npm':'@ai-sdk/openai-compatible','name':route['name'],
+                  'options':{'baseURL':url,'apiKey':'selfhosted'},
+                  'models':{model:{'name':f"{model} ({route['name']})",'limit':{'context':context,'output':output},
+                                   'tool_call':True,'attachment':True,'reasoning':True}}}}}
+    q=json.dumps
+    vibe=(f"""# Written by setup_work_hermes.py for zf-qwen: the work Mac's local model only.
+# Telemetry, update checks, experiments, remote plugins and Mistral connectors are off.
+active_model = "local"
+allowed_models = [{q(model)}]
+enable_builtin_models = false
+enable_telemetry = false
+enable_update_checks = false
+enable_auto_update = false
+enable_notifications = false
+experimental_enable_mistral_mcp_connector = false
+experimental_enable_remote_plugins = false
+experimental_enable_registry_skills = false
+experimental_shared_app_server = false
+
+[experiments]
+enable = false
+
+[utility_models]
+title = "local"
+smart_approve = "local"
+prompt_suggestion = "local"
+
+[[providers]]
+name = "workmac"
+api_base = {q(url)}
+api_key_env_var = "ZF_LOCAL_API_KEY"
+api_style = "openai"
+backend = "generic"
+
+[[models]]
+name = {q(model)}
+provider = "workmac"
+alias = "local"
+display_name = {q(route['name'])}
+temperature = 0.8
+max_context_length = {context}
+max_output_tokens = {output}
+supports_images = true
+""")
+    return {base/'opencode/config/opencode/opencode.json':json.dumps(opencode,indent=2)+'\n',
+            base/'vibe/config.toml':vibe}
 
 
 def role_max_turns(cfg):
@@ -449,7 +508,9 @@ def main():
          'paperclip':shutil.which('paperclipai') or str(home/'.local/bin/paperclipai'),
          'paperclip_api_base':paperclip_base,'paperclip_context':str(state/'paperclip-context.json'),
          'decide_url':f'http://127.0.0.1:{a.decide_port}',
-         'decide_key_file':str(state/'secrets/decide-api-key')}
+         'decide_key_file':str(state/'secrets/decide-api-key'),
+         'harnesses':{'opencode':shutil.which('opencode') or '/opt/homebrew/bin/opencode',
+                      'vibe':shutil.which('vibe') or str(home/'.local/bin/vibe'),'dsh':DSH}}
     for name in ['role_models','auxiliary_models','delegation_model','kanban_auto_decompose',
                  'kanban_max_in_progress','kanban_max_in_progress_per_profile','role_max_turns',
                  'kanban_sleep_compensate']:
@@ -457,6 +518,9 @@ def main():
     if a.sleep_compensate:cfg['kanban_sleep_compensate']=True
     _,auxiliary_models=model_policy(cfg)
     write(state/'config.json',json.dumps(cfg,indent=2)+'\n',a.apply)
+    for path,text in harness_files(routes['local'],state).items():
+        write(path,text,a.apply)
+    link(state/'harness/opencode/config/opencode/plugins/ai-policy',REPO/'shared/opencode/plugins/ai-policy',a.apply)
     repair_paperclip_shim(Path(cfg['paperclip']),Path('/opt/homebrew/opt/node/bin/node'),a.apply)
     metadata=state/'paperclip.json'
     if metadata.exists():
