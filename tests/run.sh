@@ -528,8 +528,13 @@ ap_decisions() {
   c ic 3 --model qwen3.6:latest
   c ic 3 --model deepseek-v4-pro --base-url https://dashscope-intl.aliyuncs.com/apps/anthropic
   c ic 3 --model alibaba/glm-5.3
-  c zf 3 --model qwen3.8-max
+  c zf 3 --model qwen3.8-max                                 # endpoint unknown: stays denied
   c zf 3 --model huihui-ai/Huihui-Qwen3.8-27B-abliterated   # fine-tune: family after a prefix
+  c zf 0 --model qwen4-35b-a3b --base-url http://127.0.0.1:8080/v1   # ZenithFlow: local Qwen allowed
+  c zf 3 --model qwen4-35b-a3b --base-url https://dashscope-intl.aliyuncs.com/compatible-mode/v1
+  c zf 3 --model qwen4-35b-a3b --provider custom:alibaba
+  c zf 3 --model qwen4-35b-a3b --base-url https://openrouter.ai/api/v1
+  c ic 3 --model qwen4-35b-a3b --base-url http://127.0.0.1:8080/v1   # IrregularChat: Qwen nowhere
   c zf 0 --model openai/gpt-oss-120b
   c zf 0 --model translategemma:12b
   c icgl 3 --model Qwen/Qwen2.5-72B-Instruct
@@ -540,7 +545,7 @@ ap_decisions() {
   c own 0 --model qwen3.8-max --base-url https://dashscope-intl.aliyuncs.com/apps/anthropic
   return $rc
 }
-check "ai-policy: Alibaba models and services denied only in IrregularChat/ZenithFlow repos" ap_decisions
+check "ai-policy: Alibaba denied in IrregularChat/ZenithFlow repos; ZenithFlow allows Qwen only on a self-hosted endpoint" ap_decisions
 ap_reflection() {
   "$AP" classify --model beam-free | grep -q '"vendor:reflection"' || return 1
   "$AP" classify --model opencode-go/beam-free | grep -q '"vendor:reflection"' || return 1
@@ -562,9 +567,11 @@ ap_scan() {
   git -C "$APW/ic" add ai.ts notes.md
   local out; out=$("$AP" scan "$APW/ic" 2>/dev/null) && return 1
   [[ "$out" == *"ai.ts:1: vendor:alibaba"* && "$out" != *notes.md* ]] || { echo "$out"; return 1; }
-  "$AP" scan "$APW/own" >/dev/null 2>&1
+  "$AP" scan "$APW/own" >/dev/null 2>&1 || return 1
+  printf 'const model = env.M || "qwen4-35b-a3b"\n' > "$APW/zf/ai.ts"   # conditional rule: not a finding
+  git -C "$APW/zf" add ai.ts && "$AP" scan "$APW/zf" >/dev/null 2>&1
 }
-check "ai-policy: scan finds Qwen in tracked code, skips docs and unrestricted repos" ap_scan
+check "ai-policy: scan finds Qwen in tracked code, skips docs, unrestricted repos and conditional rules" ap_scan
 ap_install() {
   local h="$APW/home"; mkdir -p "$h/.claude"; printf '{"theme":"dark"}' > "$h/.claude/settings.json"
   HOME="$h" "$AP" install >/dev/null && HOME="$h" "$AP" install >/dev/null || return 1

@@ -102,8 +102,8 @@ and the company-coding-stack skill. {state}/REPOSITORIES.md lists every checkout
 with its DIRECTION.md, AGENTS.md and CLAUDE.md: read those of the repository you work
 in before changing it, and settle a question from them and from the card before
 blocking; say in your summary what you assumed and from which file.
-Use only local Gemma, approved organization models or real Enterprise
-Claude Code. AnyJev advises; Orca's company lane is read-only; Paperclip is a
+Use only the work Mac's local model (Qwen 4), approved organization models or
+real Enterprise Claude Code. AnyJev advises; Orca's company lane is read-only; Paperclip is a
 separate company issue board. Reconcile existing issue/run IDs before retrying.
 Preserve dirty work, independently verify artifacts and report actual checks.
 Never publish, merge, deploy or send messages without task-specific authority.

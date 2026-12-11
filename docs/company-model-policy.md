@@ -56,8 +56,9 @@ global maximum-effort setting.
   CLI and resolved model; organization limits apply. The managed wrapper scrubs
   inherited `CLAUDE_CODE_*` variables, including effort, so pass the flag
   explicitly. Do not restore personal routing environment.
-- Gemma's thinking control belongs to its chat template. A Claude effort flag
-  does not establish that llama.cpp applied it.
+- Gemma's and Qwen's thinking control belongs to the chat template, and the work
+  Mac's server caps Qwen's thinking at 16,384 tokens (`--reasoning-budget`). A
+  Claude effort flag does not establish that llama.cpp applied it.
 - GPT-OSS supports low/medium/high reasoning; its deployed server must translate
   the request into its Harmony template. Advertised context does not enlarge
   the organization's served window.

@@ -4,6 +4,9 @@
 The policy (shared/ai-policy/policy.json, or AI_POLICY_FILE) names projects by
 git remote, classifies models by vendor and endpoints by service, and denies
 terms per project: vendor:<id>, service:<id>, tag:<tag>, model:<glob>.
+A rule may also list "unless" terms (service:<id> or tag:<tag>): the rule does not
+apply to a request that the classification shows going to one of those services.
+A request whose endpoint is unknown does not match "unless", so it stays denied.
 
   ai-policy check [--cwd DIR] [--model ID]... [--base-url URL] [--provider ID] [--json]
   ai-policy explain [--cwd DIR]          projects matched and the rules that apply
@@ -64,6 +67,12 @@ def load_policy(path=None):
             table = {'vendor': 'vendors', 'service': 'services'}.get(kind)
             if table and value not in policy[table]:
                 raise PolicyError(f'{path}: rule {i}: unknown {kind} {value!r}')
+        for term in rule.get('unless', []):
+            m = TERM.match(term)
+            if not m or m.group(1) not in ('service', 'tag'):
+                raise PolicyError(f'{path}: rule {i}: bad unless term {term!r} (service: or tag:)')
+            if m.group(1) == 'service' and m.group(2) not in policy['services']:
+                raise PolicyError(f'{path}: rule {i}: unknown service {m.group(2)!r}')
     return policy
 
 
@@ -167,7 +176,7 @@ def evaluate(policy, cwd, models=(), base_url=None, provider=None):
     model_ids = [t.split(':', 1)[1] for t in terms if t.startswith('model:')]
     for rule in policy['rules']:
         hit_projects = [p for p in rule.get('projects', []) if p in projects]
-        if not hit_projects:
+        if not hit_projects or any(terms.get(t) for t in rule.get('unless', [])):
             continue
         for term in rule['deny']:
             kind, value = TERM.match(term).groups()
@@ -197,8 +206,10 @@ def glob_to_regex(glob):
 
 def scan(policy, root, include_docs=False):
     projects, _ = projects_for(policy, root)
+    # A rule with "unless" depends on where the request goes, which a file's text
+    # does not show, so scan reports only unconditional terms.
     denied = [t for rule in policy['rules'] if any(p in projects for p in rule.get('projects', []))
-              for t in rule['deny']]
+              and not rule.get('unless') for t in rule['deny']]
     if not denied:
         return projects, []
     patterns = []
@@ -364,7 +375,9 @@ def main(argv=None):
         out = {'cwd': str(args.cwd), 'remotes': remotes, 'projects': projects, 'rules': rules, 'policy': str(policy_path())}
         print(json.dumps(out, indent=1) if args.json else
               f'projects: {", ".join(f"{k} ({v})" for k, v in projects.items()) or "none"}\n' +
-              ''.join(f'deny {", ".join(r["deny"])}: {r.get("reason", "")}\n' for r in rules) or 'no rules apply\n', end='')
+              ''.join(f'deny {", ".join(r["deny"])}'
+                      + (f' unless {", ".join(r["unless"])}' if r.get('unless') else '')
+                      + f': {r.get("reason", "")}\n' for r in rules) or 'no rules apply\n', end='')
         return 0
     if args.cmd == 'check':
         decision = evaluate(policy, args.cwd, args.model, args.base_url, args.provider)

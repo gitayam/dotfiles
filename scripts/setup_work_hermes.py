@@ -15,13 +15,17 @@ import re
 import stat
 
 REPO = Path(__file__).resolve().parents[1]
-NAMES = ['zf-claude','zf-server1','zf-server2','zf-z1','zf-z2','zf-local','zf-zq','zf-orca','zf-status','zf-decide',
+NAMES = ['zf-claude','zf-server1','zf-server2','zf-z1','zf-z2','zf-local','zf-qwen','zf-zq','zf-orca','zf-status','zf-decide',
          'zf-paperclip','hermes-zenithflow']
 SLOTS = ['vision','compression','approval','review','mcp','title_generation',
          'memory_query_rewrite','tts_audio_tags','voice_chat','triage_specifier',
          'kanban_decomposer','profile_describer','goal_judge','group_router','curator',
          'monitor','background_review','moa_reference','moa_aggregator']
 COMPANY_ROLES = {'zf-planner','zf-developer','zf-reviewer'}
+# The model the work Mac's llama-server serves on the local route: (route name, served alias).
+# Qwen 4 replaced Gemma on 2026-12-10 (owner's decision; ai-policy allows Qwen only on a
+# self-hosted endpoint for ZenithFlow). Gemma stays selectable for a rollback.
+LOCAL_MODELS = {'qwen':('Work Mac Qwen','qwen4-35b-a3b'),'gemma':('Work Mac Gemma','gemma-4-26b-a4b')}
 
 
 def role_max_turns(cfg):
@@ -241,7 +245,7 @@ description: Run company coding work through approved local models or Enterprise
 ---
 
 Use absolute launchers under `{state}/bin` (desktop PATH is minimal):
-`zf-local` (Gemma on the work Mac), `zf-server1` (GLM), `zf-server2` (gpt-oss),
+`zf-local` or `zf-qwen` (Qwen 4 on the work Mac), `zf-server1` (GLM), `zf-server2` (gpt-oss),
 `zf-claude` (real Enterprise Claude Code), `zf-zq local|server1|server2 "prompt"`,
 `zf-status`, `zf-decide` (JSON on stdin), `zf-orca dispatch --agent claude`.
 Use `ZF_MODEL=1|2|local` to choose the Orca model; the Claude adapter is read-only.
@@ -315,7 +319,7 @@ Named boards keep current tasks under ~/.hermes/kanban/boards/<board>/kanban.db;
 the root kanban.db may be legacy. Inspect the intended board before counting
 workers, and keep input/dependency/ownership holds separate from model failover.
 AnyJev is advisory; keep uncertain work visible for review.
-Hermes automatically falls back between eligible local Gemma and server1 routes on
+Hermes automatically falls back between the eligible local model (Qwen 4) and server1 routes on
 provider failures; its delegated and text auxiliary calls have their own approved
 chains. Vision stays on the verified local multimodal route. server2 is not a main
 fallback. Use the real zf-claude CLI for Enterprise work, never its subscription
@@ -400,6 +404,9 @@ def main():
     p.add_argument('--paperclip-port',type=int,help='3100 on work Mac; 13100 for personal-Mac relay')
     p.add_argument('--default-model',choices=['local','1'],default='local')
     p.add_argument('--local-context',type=int,default=131072)
+    p.add_argument('--local-model',choices=sorted(LOCAL_MODELS),
+                   help='Model the local llama-server serves: qwen for a new setup, gemma to roll back. '
+                        'A refresh keeps the saved one unless this is given.')
     p.add_argument('--sleep-compensate',action='store_true',dest='sleep_compensate',
                    help='Record that this workstation wants sleep-aware run timers; the follow-up command is printed')
     p.add_argument('--apply',action='store_true')
@@ -414,8 +421,11 @@ def main():
             from urllib.parse import urlsplit
             setattr(a,attr,urlsplit(saved['routes'][key]['url']).port)
         a.local_context=saved['routes']['local']['context']
+        a.local_model=a.local_model or next((k for k,(_,m) in LOCAL_MODELS.items()
+                                             if m==saved['routes']['local'].get('model')),None)
         a.decide_port=urlsplit(saved['decide_url']).port
         a.paperclip_port=urlsplit(saved['paperclip_api_base']).port if saved.get('paperclip_api_base') else a.paperclip_port
+    a.local_model=a.local_model or 'qwen'
     if not a.hermes_home or not a.enterprise_org:
         p.error('--hermes-home and --enterprise-org are required unless --from-config is used')
     w=a.workspace.expanduser().resolve();state=w/'.workstation'
@@ -425,7 +435,7 @@ def main():
     hh=a.hermes_home.expanduser().resolve();home=Path.home()
     routes={key:dict(name=name,model=model,context=context,url=f'http://127.0.0.1:{port}/v1')
         for key,name,model,context,port in [
-          ('local','Work Mac Gemma','gemma-4-26b-a4b',a.local_context,a.local_port),
+          ('local',*LOCAL_MODELS[a.local_model],a.local_context,a.local_port),
           ('1','Server1 GLM','glm-5.3-flash',262144,a.z1_port),
           ('2','Server2 gpt-oss','openai/gpt-oss-120b',49152,a.z2_port)]}
     claude_dir=home/'.claude' if a.scope=='device' else state/'claude-enterprise'
@@ -508,10 +518,10 @@ def main():
     text=text.split(marker)[0].rstrip()+'\n\n'+marker+f'''
 Company workspace: {w}. Personal repositories: ~/Git. Read WORKSTATION.md and
 the selected repository's instructions before working. Approved inference:
-the Work Mac's local Gemma, organization z1/z2, and real Claude Code signed into
+the Work Mac's local {routes['local']['model']}, organization z1/z2, and real Claude Code signed into
 the company Enterprise organization. Use the company launchers in
 {state}/bin. Do not use personal cloud keys, subscription OAuth in Hermes,
-Pangolin, Alibaba/Qwen, Lumo, or unapproved model fallbacks for company work.
+Pangolin, Alibaba Cloud or hosted Qwen, Lumo, or unapproved model fallbacks for company work.
 AnyJev at loopback is advisory routing, never authority to close cards or merge.
 Retain memory and skill write approvals. Preserve dirty work; verify artifacts
 and tests independently. Do not send communications unless specifically asked.

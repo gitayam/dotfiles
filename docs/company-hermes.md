@@ -43,8 +43,8 @@ Refresh directly with `--from-config ~/zenithflow/.workstation/config.json --app
 
 | Launcher | Purpose |
 | --- | --- |
-| `hermes-zenithflow` | Company Hermes coordinator; local Gemma by default |
-| `zf-local` | Real Claude Code using the work Mac's local Gemma |
+| `hermes-zenithflow` | Company Hermes coordinator; the local model (Qwen 4) by default |
+| `zf-local`, `zf-qwen` | Real Claude Code using the work Mac's local Qwen 4 |
 | `zf-server1`, `zf-server2` | Real Claude Code on organization GLM / gpt-oss servers |
 | `zf-claude` | Real Claude Code using the company Enterprise login |
 | `zf-zq local\|1\|2 "prompt"` | Direct model request |
@@ -144,7 +144,7 @@ it requires a gateway restart. A live-work refusal means preserve the active
 turn/process and wait; do not force a restart. The installed login service and
 the currently running gateway are separate states: verify both after a safe
 restart. Native Desktop can use the existing gateway while that restart waits.
-Hermes uses an approved fallback chain between local Gemma and organization server1.
+Hermes uses an approved fallback chain between the local model (Qwen 4) and organization server1.
 The selected primary is omitted from its own chain; routes below the 64K main
 context floor are excluded. server2 remains available for bounded CLI work. Text
 auxiliary and explicitly pinned delegated calls have their own approved chains;
@@ -290,7 +290,8 @@ The Claude hook checks both the exact endpoint and model tiers. It applies to
 the whole work-only device, and only company paths/remotes on the personal Mac.
 It is a workflow guard, not an operating-system egress firewall. The owner can
 still change settings or invoke other programs directly. Existing project
-Alibaba/Qwen and Lumo restrictions remain applicable.
+Alibaba and Lumo restrictions remain applicable: for ZenithFlow, Qwen only on a
+self-hosted endpoint and never through Alibaba Cloud (`shared/ai-policy/policy.json`).
 
 ### Cards that finish: what the board's own records show
 
@@ -634,8 +635,10 @@ lines a day.
 
 ## Local inference and AnyJev on Apple silicon
 
-Use a Metal-enabled `llama-server` bound to loopback and an official Gemma GGUF
-with its matching multimodal projector. Pin the model repository revision and
+Use a Metal-enabled `llama-server` bound to loopback and an official GGUF with its
+matching multimodal projector. Since December 10, 2026 the work Mac serves Qwen 4
+(below); the Gemma evidence that follows is the rollback, selected with
+`setup_work_hermes.py --local-model gemma` and the matching LaunchAgent arguments. Pin the model repository revision and
 verify both LFS SHA-256 hashes before starting it. Record actual per-slot context
 from `/props`: the total `--ctx-size` is divided across `--parallel` slots.
 The company workspace configuration must match that per-slot context.
@@ -649,6 +652,24 @@ Flash Attention, Metal offload and q8_0 K/V caches were enabled. A direct reques
 a Claude Code source edit, and Hermes coordinating AnyJev plus Claude Code all
 passed independent checks. This is one machine's acceptance evidence, not a
 general performance benchmark.
+
+Qwen 4 replaced Gemma on December 10, 2026, by the owner's decision: it runs on
+company hardware, so no data reaches Alibaba, and ai-policy allows it for ZenithFlow
+only on a self-hosted endpoint. The same Mac serves `ggml-org/Qwen4-35B-A3B-GGUF` at
+revision `a13293c9b6`, Q4_K_M weights, the Q8_0 projector and the Q4_0 multi-token
+prediction (MTP) draft, with llama.cpp 1.1.1 (build 12977, `1579b02545`). Arguments:
+`--alias qwen4-35b-a3b --ctx-size 262144 --parallel 2` (131,072 tokens per slot),
+`--spec-type draft-mtp --model-draft <mtp gguf>`, Flash Attention, q8_0 K/V caches,
+`--reasoning-format deepseek --reasoning-budget 16384` with a budget message, and the
+existing API key file. Measured that day: one stream decodes about 115-124 tokens/s
+with MTP (85 without), two at once about 75 each; prompts about 1,400-1,700 tokens/s;
+tool calls, vision and `/v1/messages` pass; the server holds about 33 GB resident
+with both 131,072-token slots. On the
+58-case repository benchmark (one attempt each, strict format) it passed 30, against
+19 for this Mac's Gemma and 31 for a gateway Gemma; 10 of 12 repository patches
+against Gemma's 2. Two answers thought past 20,000 tokens and hit the output cap,
+while every accepted answer thought for under about 15,000: hence the 16,384-token
+thinking budget. AnyJev runs on it with `DECIDE_MODEL_FAMILIES=gemma,qwen`.
 
 AnyJev 0.3.0's training-free `Decider` can use the same llama-server through the
 tested native token-logprob adapter maintained in the private infrastructure

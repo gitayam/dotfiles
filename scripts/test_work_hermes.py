@@ -35,7 +35,7 @@ def private_config(root,**extra):
                 enterprise_org='test-org',routes=ROUTES,decide_url='http://127.0.0.1:8137',**extra)
 
 
-def planned_writes(script,root,private):
+def planned_writes(script,root,private,args=()):
     """Run a setup script's main() without --apply; return what it would write, by path under root."""
     source=root/'private.json';source.write_text(json.dumps(private));planned={}
     def record(path,content,apply,mode=0o600):
@@ -45,7 +45,7 @@ def planned_writes(script,root,private):
         safe_dump=lambda data,sort_keys=True:json.dumps(data,sort_keys=sort_keys))
     with patch.dict(sys.modules,{'yaml':serializer}),patch.object(Path,'home',return_value=root/'home'),\
          patch.object(setup.shutil,'which',return_value=None),patch.object(setup,'write',record),\
-         patch.object(desktop,'write',record),patch.object(sys,'argv',['setup','--from-config',str(source)]),\
+         patch.object(desktop,'write',record),patch.object(sys,'argv',['setup','--from-config',str(source),*args]),\
          redirect_stdout(io.StringIO()):
         script.main()
     return planned
@@ -80,6 +80,21 @@ class WorkRoutes(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'kanban_sleep_compensate must be true or false'):
                 model_policy(dict(routes=ROUTES, kanban_sleep_compensate=bad))
         model_policy(dict(routes=ROUTES, kanban_sleep_compensate=True))   # accepted
+
+    def test_local_model_switch_is_explicit_and_survives_a_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            local=lambda writes:json.loads(writes[PRIVATE])['routes']['local']
+            kept=planned_writes(setup,root,private_config(root))   # saved Gemma, no flag: kept
+            self.assertEqual(local(kept)['model'],'gemma-4-26b-a4b')
+            switched=planned_writes(setup,root,private_config(root),['--local-model','qwen'])
+            self.assertEqual((local(switched)['model'],local(switched)['name']),('qwen4-35b-a3b','Work Mac Qwen'))
+            self.assertEqual(local(switched)['url'],'http://127.0.0.1:8080/v1')
+            self.assertEqual(planned_writes(setup,root,json.loads(switched[PRIVATE])),switched)
+            back=planned_writes(setup,root,json.loads(switched[PRIVATE]),['--local-model','gemma'])
+            self.assertEqual(local(back)['model'],'gemma-4-26b-a4b')
+            self.assertIn('qwen4-35b-a3b',switched[ROOT].decode())
+        self.assertIn('zf-qwen',setup.NAMES)
 
     def test_decomposition_input_survives_a_refresh_and_changes_only_the_root_config(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -174,7 +189,7 @@ class WorkRoutes(unittest.TestCase):
 
     def test_new_and_legacy_cli_aliases_pin_every_claude_model_tier(self):
         cfg=dict(CFG,claude='/approved/claude')
-        for alias,key in [('zf-server1','1'),('zf-z1','1'),('zf-server2','2'),('zf-z2','2')]:
+        for alias,key in [('zf-server1','1'),('zf-z1','1'),('zf-server2','2'),('zf-z2','2'),('zf-local','local'),('zf-qwen','local')]:
             with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',[alias]),patch.object(ai.os,'execve',side_effect=RuntimeError('captured')) as run:
                 with self.assertRaisesRegex(RuntimeError,'captured'):ai.main()
             env=run.call_args.args[2]

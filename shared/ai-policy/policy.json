@@ -41,8 +41,19 @@
   "rules": [
     {
       "projects": ["irregularchat", "zenithflow"],
-      "deny": ["vendor:alibaba", "service:alibaba-cloud"],
-      "reason": "Alibaba models and Alibaba Cloud are prohibited for IrregularChat and ZenithFlow (decided 2026-11-12). That covers Qwen wherever it runs and every model Alibaba Cloud serves."
+      "deny": ["service:alibaba-cloud"],
+      "reason": "Alibaba Cloud is prohibited for IrregularChat and ZenithFlow (decided 2026-11-12), for every model it serves."
+    },
+    {
+      "projects": ["irregularchat"],
+      "deny": ["vendor:alibaba"],
+      "reason": "Alibaba models are prohibited for IrregularChat (decided 2026-11-12). That covers Qwen wherever it runs."
+    },
+    {
+      "projects": ["zenithflow"],
+      "deny": ["vendor:alibaba"],
+      "unless": ["service:self-hosted"],
+      "reason": "ZenithFlow may run Alibaba's open-weight models (Qwen) only on its own hardware, where no data reaches Alibaba (decided 2026-12-10). Any other endpoint, or a request whose endpoint is unknown, stays prohibited (decided 2026-11-12)."
     },
     {
       "projects": ["zenithflow"],

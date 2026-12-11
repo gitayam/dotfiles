@@ -46,7 +46,7 @@ def check_claude(cfg, env):
         route = next((r for r in cfg['routes'].values()
                       if r['url'].removesuffix('/v1').rstrip('/') == base.removesuffix('/v1')), None)
         if not route or not models or any(m != route['model'] for m in models):
-            return 'Unapproved company model route. Use zf-server1, zf-server2 or zf-local.'
+            return 'Unapproved company model route. Use zf-server1, zf-server2 or zf-local (zf-qwen).'
         return None
     state = Path(env.get('CLAUDE_CONFIG_DIR', str(Path.home()/'.claude'))).with_suffix('.json')
     # Claude's default state file is ~/.claude.json; a custom config dir uses .claude.json inside it.
@@ -188,7 +188,7 @@ def main():
         if Path(cfg['claude_config_dir']) != Path.home()/'.claude':
             env['CLAUDE_CONFIG_DIR'] = cfg['claude_config_dir']
         os.execve(cfg['claude'], [cfg['claude'], *args], env)
-    key = {'zf-server1':'1', 'zf-server2':'2', 'zf-z1':'1', 'zf-z2':'2', 'zf-local':'local'}.get(name)
+    key = {'zf-server1':'1', 'zf-server2':'2', 'zf-z1':'1', 'zf-z2':'2', 'zf-local':'local', 'zf-qwen':'local'}.get(name)
     if name == 'zf-orca':
         key = os.environ.get('ZF_MODEL', 'local')
         key = {'server1':'1','server2':'2','z1':'1','z2':'2'}.get(key,key)
@@ -197,7 +197,7 @@ def main():
         if 'dispatch' in args:
             # Orca's built-in Claude adapter is read-only; other adapters have separate credentials.
             if '--agent' not in args or args[args.index('--agent')+1] != 'claude':
-                raise ValueError('Use --agent claude. Use zf-local/zf-server1/zf-server2 for file edits.')
+                raise ValueError('Use --agent claude. Use zf-local (zf-qwen)/zf-server1/zf-server2 for file edits.')
         elif args and args[0] not in {'agents','lanes','inspect','logs','status','help','--help','--version'}:
             print('work-ai: this Orca launcher supports approved Claude dispatch and read-only inspection.',file=sys.stderr)
             return 2
