@@ -676,6 +676,33 @@ against Gemma's 2. Two answers thought past 20,000 tokens and hit the output cap
 while every accepted answer thought for under about 15,000: hence the 16,384-token
 thinking budget. AnyJev runs on it with `DECIDE_MODEL_FAMILIES=gemma,qwen`.
 
+Server settings added on the evening of December 10, 2026, after a measured pass:
+
+- **`--chat-template-file`** loads Qwen 4's own template plus five lines that map the efforts
+  clients send and the template does not name: `medium`→`high`, `max`→`xhigh`,
+  `minimal`→`low`, `none`→`off`. Before, `medium`, `max` and `minimal` got HTTP 400 on both
+  APIs, for example Claude Code's `--effort medium`. The file is in the workstation at
+  `.workstation/llama/qwen4-chat-template.jinja`, copied in
+  `shared/work-harness/qwen4-chat-template-efforts.jinja`. Regenerate it from the model's
+  `/props` `chat_template` after a model update.
+- **`--temp 1.0 --top-k 20 --top-p 0.95 --min-p 0.0`**: the model card's thinking-mode values,
+  written out. Only min-p changed, from 0.05.
+- **`--load-mode mmap+mlock`** keeps the weights resident (about 37 GB). This build has no
+  `--mlock`, and passing it made the job crash-loop for a few minutes. Without the lock, a
+  session with two 75K-token prompts and the 8 GB prompt cache pushed the mapped weights
+  out (resident fell from 33 to 25 GB). Generation then ran at 38 tok/s and prefill at
+  4–450 tok/s until a restart.
+- **Not changed:** batch sizes. Fresh-prompt prefill measured 790–1,080 tok/s with the old
+  and the new flags alike, falling within each run as the Mac heated, so a
+  `--batch-size`/`--ubatch-size` comparison needs a cool, idle machine.
+- **Ruled out for this model and build:** `--cache-reuse` and `--context-shift` (off with a
+  vision projector), and `--swa-full` (no sliding-window layers).
+- **Prompt reuse.** A repeated prompt starts in 0.1–0.6 s. This hybrid model resumes only at
+  saved points (user-message starts and the prompt's end), so a client that changes its
+  system prompt rereads everything.
+- `launchctl bootstrap` can fail with error 5 while the old job is still unloading. Retry
+  rather than leave the job unloaded.
+
 `zf-qwen`'s other harnesses each get their own home under
 `<workspace>/.workstation/harness/`, written by `setup_work_hermes.py`, so no personal
 provider, key, session or plugin loads:
