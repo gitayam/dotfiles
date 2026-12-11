@@ -683,10 +683,33 @@ provider, key, session or plugin loads:
 - **Mistral Vibe** runs with `VIBE_HOME` set to its own folder: telemetry, update checks,
   experiments, built-in models, remote plugins and the Mistral connectors are off, and
   titles and approvals use the local model too.
-- The launcher drops `OPENAI_*`, `MISTRAL_*`, `DEEPSEEK_*`, `OPENCODE_*`, `VIBE_*` and
-  `DSH_*` from the environment first.
+- **DeepSeek Harness** (the `dsh` command inside the app, 0.2.3-alpha.2, a developer preview)
+  runs with `DSH_HOME` set to its own folder and two patches. The patches give it one
+  provider, the local route. They disable DeepSeek's API, account and sign-in, the session
+  log and plugin inventory sent with its requests, OTel telemetry (to
+  `dsh-otel-collector.deepseeksvc.com`), web search and fetch, and the plugin manager (npm and
+  CDNs). The web patch also turns off product analytics and restates the `standard` agent
+  preset without the web and plugin tools; compare it with the shipped preset after an upgrade.
+  - No terminal UI ships. From the menu it serves its web page on `127.0.0.1:3080`, which needs
+    a token, and opens the browser. `zf-qwen --harness dsh headless "task"` runs one task.
+  - Do not use `dsh plugin ... add`, which runs pnpm against npm. Do not open DeepSeek
+    Harness.app from Finder: the app starts its own profile, updater and analytics, which the
+    patches do not cover.
+- **Telling the model what it is.** The launcher's isolated configs say which model the
+  session runs on. Without that, Vibe's own prompt led the local model to call itself
+  Mistral, read the personal `~/.vibe/config.toml` and guess "Mistral Large 4". The note sits
+  where each harness reads user-level instructions: OpenCode's global `AGENTS.md` and
+  `$VIBE_HOME/AGENTS.md`. DeepSeek Harness's persona already names the model.
+- **Environment.** The launcher drops `OPENAI_*`, `MISTRAL_*`, `DEEPSEEK_*`, `OPENCODE_*`,
+  `VIBE_*` and `DSH_*` from the environment first. It sets `VIBE_TEST_DISABLE_KEYRING=1` so
+  Vibe does not read provider keys from the macOS Keychain (service `ai.mistral.vibe`).
+- **Shell commands still reach the network.** In every harness, Claude Code included, a
+  command the agent runs (`curl`, `git push`) can reach the network: these settings govern the
+  harness's own traffic, not its shell. A macOS `sandbox-exec` profile denying all but loopback
+  stopped `curl` under DeepSeek Harness. It is not used, because dsh's own sandbox, which
+  confines file writes and asks before actions, cannot run inside it.
 
-Checked on December 10, 2026 with OpenCode 2.4.6 and Vibe 3.2.2: each fixed a planted bug
+Checked on December 10, 2026 with OpenCode 2.4.6, Vibe 3.2.2 and DeepSeek Harness 0.2.3-alpha.2: each fixed a planted bug
 through `zf-qwen --harness ...` (test rerun independently, only the fixed file changed),
 and a once-a-second sample of the process tree's sockets showed only loopback. A
 short-lived connection between samples would not show; that is the limit of this check.

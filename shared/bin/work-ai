@@ -102,8 +102,8 @@ def model_env(cfg, key, env):
 
 
 # zf-qwen: the local model in a harness the operator picks. Claude Code stays the default.
-HARNESSES = [('claude', 'Claude Code'), ('opencode', 'OpenCode'), ('dsh', 'DeepSeek Harness'),
-             ('vibe', 'Mistral Vibe')]
+HARNESSES = [('claude', 'Claude Code'), ('opencode', 'OpenCode'),
+             ('dsh', 'DeepSeek Harness (a web page on this Mac)'), ('vibe', 'Mistral Vibe')]
 HARNESS_ALIASES = {'claude-code': 'claude', 'cc': 'claude', 'oc': 'opencode', 'deepseek': 'dsh',
                    'deepseek-harness': 'dsh', 'mistral': 'vibe', 'mistral-vibe': 'vibe'}
 
@@ -161,9 +161,9 @@ def choose_harness(cfg, args):
     return name, command, args
 
 
-def harness_launch(cfg, name, env):
+def harness_launch(cfg, name, env, args):
     """Point a non-Claude harness at the local route only, through the home setup wrote for it.
-    Returns the arguments that go before the operator's own."""
+    Returns the argument list after the command."""
     home = Path(cfg['workspace']) / '.workstation' / 'harness' / name
     if name == 'opencode':
         if not (home / 'config/opencode/opencode.json').is_file():
@@ -174,13 +174,25 @@ def harness_launch(cfg, name, env):
         env.update({'OPENCODE_DISABLE_AUTOUPDATE': '1', 'OPENCODE_DISABLE_MODELS_FETCH': '1',
                     'OPENCODE_DISABLE_FREE_MODELS': '1'})
         # A private server: the shared background service runs with the personal configuration.
-        return ['--standalone']
+        return ['--standalone', *args]
     if name == 'vibe':
         if not (home / 'config.toml').is_file():
             raise LauncherError('The Vibe home is missing; run setup_work_hermes.py --apply.')
+        # VIBE_TEST_DISABLE_KEYRING stops Vibe reading provider keys from the macOS Keychain.
         env.update({'VIBE_HOME': str(home), 'ZF_LOCAL_API_KEY': 'selfhosted',
-                    'VIBE_ENABLE_TELEMETRY': 'false'})
-        return []
+                    'VIBE_ENABLE_TELEMETRY': 'false', 'VIBE_TEST_DISABLE_KEYRING': '1'})
+        return list(args)
+    if name == 'dsh':
+        patch, web = home / 'local-only.patch.yml', home / 'local-only-web.patch.yml'
+        if not patch.is_file() or not web.is_file():
+            raise LauncherError('The DeepSeek Harness patches are missing; run setup_work_hermes.py --apply.')
+        env.update({'DSH_HOME': str(home), 'LOCAL_LLM_API_KEY': 'selfhosted',
+                    'DSH_TELEMETRY_MODE': 'DISABLED'})
+        # No terminal UI ships: `web` (the default) serves a page on 127.0.0.1; `headless` runs one task.
+        profile = args[0] if args and args[0] in {'web', 'headless'} else 'web'
+        rest = args[1:] if args and args[0] in {'web', 'headless'} else list(args)
+        patches = ['--patch', str(patch)] + (['--patch', str(web)] if profile == 'web' else [])
+        return [profile, *patches, *rest]
     raise LauncherError('This harness is not configured for the local model yet.')
 
 
@@ -289,8 +301,7 @@ def main():
     if name == 'zf-qwen':
         harness, command, args = choose_harness(cfg, args)
         if harness != 'claude':
-            before = harness_launch(cfg, harness, env)
-            os.execve(command, [command, *before, *args], env)
+            os.execve(command, [command, *harness_launch(cfg, harness, env, args)], env)
     if key:
         model_env(cfg, key, env)
         os.execve(cfg['claude'], [cfg['claude'], *args], env)

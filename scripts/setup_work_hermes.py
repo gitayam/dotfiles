@@ -44,6 +44,10 @@ def harness_files(route,state):
                   'models':{model:{'name':f"{model} ({route['name']})",'limit':{'context':context,'output':output},
                                    'tool_call':True,'attachment':True,'reasoning':True}}}}}
     q=json.dumps
+    # Each harness tells the model what it is: Vibe's own prompt otherwise says "Mistral".
+    identity=(f"You are {model}, an open-weight model served by llama.cpp on this Mac at {url} "
+              f"({route['name']}). You are not a Mistral, DeepSeek, OpenAI or Anthropic model, and "
+              "nothing in this session is sent to them.")
     vibe=(f"""# Written by setup_work_hermes.py for zf-qwen: the work Mac's local model only.
 # Telemetry, update checks, experiments, remote plugins and Mistral connectors are off.
 active_model = "local"
@@ -83,8 +87,50 @@ max_context_length = {context}
 max_output_tokens = {output}
 supports_images = true
 """)
+    # Read as user-level instructions: OpenCode's global AGENTS.md, and $VIBE_HOME/AGENTS.md
+    # (Vibe's per-model prompt setting is honoured only from Mistral's experiment service).
+    def note(what,path,personal):
+        return (f"# Model and settings for this session\n\n{identity} This {what} session reads its "
+                f"settings from {path}; {personal} is not used.\n")
+    # DeepSeek Harness: one local provider; DeepSeek's API, account, session log, telemetry,
+    # web tools and plugin manager are disabled rows. Checked against 0.2.3-alpha.2.
+    off=['llm-deepseek','llm-deepseek-account','deepseek-account','deepseek-auth',
+         'deepseek-llm-api-extensions','session-log-deepseek','plugin-package-inventory-deepseek',
+         'session-telemetry-otel','otel','tool-web','web','web-search-deepseek','web-deepseek-api',
+         'web-fetch-http','cli-account','upstream-skills','plugin-manager']
+    dsh=(f"""# Written by setup_work_hermes.py for zf-qwen (DeepSeek Harness 0.2.3-alpha.2): the work
+# Mac's local model only. The rows below are disabled, not left to environment variables:
+# DeepSeek's API, account and sign-in, the session log and plugin inventory sent with its
+# requests, OTel telemetry, web search and fetch, and the plugin manager (npm and CDNs).
+# `dsh plugin ... add` runs pnpm directly and is not covered: do not use it.
+- id: llm-pi-ai
+  config:
+    providers:
+      local:
+        displayName: {q(route['name'])}
+        api: openai-completions
+        baseURL: {q(url)}
+        apiKeyEnv: LOCAL_LLM_API_KEY
+        compat:
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+          supportsStore: false
+        models:
+          - id: {q(model)}
+            name: {q(route['name'])}
+            contextWindow: {context}
+            maxTokens: {output}
+- id: agent-default-model
+  config:
+    provider: local
+    model: {q(model)}
+"""+''.join(f'- id: {row}\n  disabled: true\n' for row in off))
     return {base/'opencode/config/opencode/opencode.json':json.dumps(opencode,indent=2)+'\n',
-            base/'vibe/config.toml':vibe}
+            base/'opencode/config/opencode/AGENTS.md':note('OpenCode',base/'opencode/config/opencode/opencode.json','~/.config/opencode'),
+            base/'vibe/config.toml':vibe,
+            base/'vibe/AGENTS.md':note('Mistral Vibe',base/'vibe/config.toml','~/.vibe'),
+            base/'dsh/local-only.patch.yml':dsh,
+            base/'dsh/local-only-web.patch.yml':(REPO/'shared/work-harness/dsh-local-only-web.patch.yml').read_text()}
 
 
 def role_max_turns(cfg):

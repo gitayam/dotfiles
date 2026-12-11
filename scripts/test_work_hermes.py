@@ -223,14 +223,24 @@ class WorkRoutes(unittest.TestCase):
         self.assertIs(vibe['experiments']['enable'],False)
         self.assertEqual(set(vibe['utility_models'].values()),{'local'})
         self.assertEqual(vibe['models'][0]['max_context_length'],131072)
+        # The model is told what it is and where the session's settings live.
+        self.assertIn('You are qwen4-35b-a3b',files[Path('/w/.workstation/harness/vibe/AGENTS.md')])
+        self.assertIn('/w/.workstation/harness/vibe/config.toml',files[Path('/w/.workstation/harness/vibe/AGENTS.md')])
+        self.assertIn('You are qwen4-35b-a3b',files[Path('/w/.workstation/harness/opencode/config/opencode/AGENTS.md')])
+        dsh=files[Path('/w/.workstation/harness/dsh/local-only.patch.yml')]
+        self.assertIn('baseURL: "http://127.0.0.1:8080/v1"',dsh)
+        self.assertIn('    model: "qwen4-35b-a3b"',dsh)
+        for row in ['session-telemetry-otel','otel','llm-deepseek','web-search-deepseek','plugin-manager','session-log-deepseek']:
+            self.assertIn(f'- id: {row}\n  disabled: true\n',dsh)
+        self.assertIn('desktop-product-telemetry',files[Path('/w/.workstation/harness/dsh/local-only-web.patch.yml')])
 
     def test_zf_qwen_harness_choice(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);bins={}
             for name in ['claude','opencode','vibe']:
                 bins[name]=root/'bin'/name;bins[name].parent.mkdir(exist_ok=True);bins[name].write_text('');bins[name].chmod(0o700)
-            for rel in ['opencode/config/opencode/opencode.json','vibe/config.toml']:
-                f=root/'company/.workstation/harness'/rel;f.parent.mkdir(parents=True);f.write_text('x')
+            for rel in ['opencode/config/opencode/opencode.json','vibe/config.toml','dsh/local-only.patch.yml','dsh/local-only-web.patch.yml']:
+                f=root/'company/.workstation/harness'/rel;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('x')
             cfg=dict(CFG,workspace=str(root/'company'),claude=str(bins['claude']),
                      harnesses={'opencode':str(bins['opencode']),'vibe':str(bins['vibe']),'dsh':str(root/'absent/dsh')})
             def launch(argv,tty=False,answers=(),env=None):
@@ -250,7 +260,7 @@ class WorkRoutes(unittest.TestCase):
             self.assertNotIn('OPENAI_API_KEY',env);self.assertNotIn('OPENCODE_CONFIG',env)
             cmd,argv,env=launch(['zf-qwen'],tty=True,answers=['nine','4'])
             self.assertEqual(cmd,str(bins['vibe']))
-            self.assertEqual((env['VIBE_HOME'],env['ZF_LOCAL_API_KEY']),(str(root/'company/.workstation/harness/vibe'),'selfhosted'))
+            self.assertEqual((env['VIBE_HOME'],env['ZF_LOCAL_API_KEY'],env['VIBE_TEST_DISABLE_KEYRING']),(str(root/'company/.workstation/harness/vibe'),'selfhosted','1'))
             cmd,argv,env=launch(['zf-qwen'],tty=True,answers=[''])
             self.assertEqual((cmd,env['ANTHROPIC_MODEL']),(str(bins['claude']),'gemma-4-26b-a4b'))
             # Named on the command line or in ZF_HARNESS: no menu, arguments pass through.
@@ -263,6 +273,15 @@ class WorkRoutes(unittest.TestCase):
             self.assertEqual(argv,[str(bins['claude']),'-p','fix it'])
             cmd,argv,env=launch(['zf-local'],tty=True)
             self.assertEqual(cmd,str(bins['claude']))
+            # DeepSeek Harness: the web page by default, headless when asked, its patches either way.
+            bins['dsh']=root/'bin/dsh';bins['dsh'].write_text('');cfg['harnesses']['dsh']=str(bins['dsh'])
+            home=root/'company/.workstation/harness/dsh'
+            cmd,argv,env=launch(['zf-qwen'],tty=True,answers=['3'])
+            self.assertEqual(argv,[str(bins['dsh']),'web','--patch',str(home/'local-only.patch.yml'),'--patch',str(home/'local-only-web.patch.yml')])
+            self.assertEqual((env['DSH_HOME'],env['LOCAL_LLM_API_KEY'],env['DSH_TELEMETRY_MODE']),(str(home),'selfhosted','DISABLED'))
+            cmd,argv,env=launch(['zf-qwen','--harness','deepseek','headless','fix it'])
+            self.assertEqual(argv,[str(bins['dsh']),'headless','--patch',str(home/'local-only.patch.yml'),'fix it'])
+            cfg['harnesses']['dsh']=str(root/'absent/dsh')
             for bad,message in [(['zf-qwen','--harness','dsh'],'not installed'),(['zf-qwen','--harness','gemini'],'Unknown harness'),
                                 (['zf-qwen','--harness'],'needs a name')]:
                 with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',bad):
