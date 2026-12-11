@@ -284,6 +284,22 @@ class WorkRoutes(unittest.TestCase):
             self.assertEqual((env['DSH_HOME'],env['LOCAL_LLM_API_KEY'],env['DSH_TELEMETRY_MODE']),(str(home),'selfhosted','DISABLED'))
             cmd,argv,env=launch(['zf-qwen','--harness','deepseek','headless','fix it'])
             self.assertEqual(argv,[str(bins['dsh']),'headless','--patch',str(home/'local-only.patch.yml'),'fix it'])
+            # --yolo: each harness's own no-prompt switch, wherever the flag sits, and the menu still asks which.
+            (home/'no-approval.patch.yml').write_text('x')
+            yolo={'claude':['--dangerously-skip-permissions'],'opencode':['--standalone','--auto'],'vibe':['--auto-approve'],
+                  'dsh':['web','--patch',str(home/'local-only.patch.yml'),'--patch',str(home/'local-only-web.patch.yml'),
+                         '--patch',str(home/'no-approval.patch.yml')]}
+            for choice,name in [('1','claude'),('2','opencode'),('3','dsh'),('4','vibe')]:
+                cmd,argv,env=launch(['zf-qwen','--yolo'],tty=True,answers=[choice])
+                self.assertEqual(argv,[str(bins[name]),*yolo[name]],name)
+            cmd,argv,env=launch(['zf-qwen','--harness','opencode','run','fix it','--yolo'])
+            self.assertEqual(argv,[str(bins['opencode']),'--standalone','run','--auto','fix it'])
+            cmd,argv,env=launch(['zf-qwen','--dangerously-skip-permissions','--harness','dsh','headless','fix it'])
+            self.assertEqual(argv[-3:],['--patch',str(home/'no-approval.patch.yml'),'fix it'])
+            cmd,argv,env=launch(['zf-local','--yolo','-p','x'])
+            self.assertEqual(argv,[str(bins['claude']),'--dangerously-skip-permissions','-p','x'])
+            cmd,argv,env=launch(['zf-qwen','--harness','vibe','-p','--','--yolo'])   # after `--` it is text
+            self.assertEqual(argv,[str(bins['vibe']),'-p','--','--yolo'])
             cfg['harnesses']['dsh']=str(root/'absent/dsh')
             for bad,message in [(['zf-qwen','--harness','dsh'],'not installed'),(['zf-qwen','--harness','gemini'],'Unknown harness'),
                                 (['zf-qwen','--harness'],'needs a name')]:

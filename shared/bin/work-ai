@@ -108,13 +108,31 @@ HARNESS_ALIASES = {'claude-code': 'claude', 'cc': 'claude', 'oc': 'opencode', 'd
                    'deepseek-harness': 'dsh', 'mistral': 'vibe', 'mistral-vibe': 'vibe'}
 
 
+# --yolo (or Claude's own --dangerously-skip-permissions) runs any harness without permission
+# prompts, translated to its own switch. Configured denies and sandboxes still apply.
+YOLO_FLAGS = {'--yolo', '--dangerously-skip-permissions'}
+
+
+def take_yolo(args):
+    """(present, args without it). Only exact tokens before a literal `--` count."""
+    kept, yolo, literal = [], False, False
+    for arg in args:
+        if not literal and arg in YOLO_FLAGS:
+            yolo = True
+            continue
+        literal = literal or arg == '--'
+        kept.append(arg)
+    return yolo, kept
+
+
 def harness_command(cfg, name):
     return cfg['claude'] if name == 'claude' else (cfg.get('harnesses') or {}).get(name)
 
 
-def harness_menu(cfg):
+def harness_menu(cfg, yolo=False):
     """Ask a person at a terminal which harness to run the local model in."""
-    print(f"Run {cfg['routes']['local']['model']} (this Mac) in:")
+    print(f"Run {cfg['routes']['local']['model']} (this Mac)"
+          + (' with no permission prompts' if yolo else '') + ' in:')
     for i, (name, label) in enumerate(HARNESSES, 1):
         missing = not Path(harness_command(cfg, name) or '/nonexistent').exists()
         print(f'  {i}) {label}' + ('  (not installed)' if missing else ''))
@@ -135,7 +153,7 @@ def harness_menu(cfg):
         print('Type a number from the list, or q to quit.')
 
 
-def choose_harness(cfg, args):
+def choose_harness(cfg, args, yolo=False):
     """--harness NAME or ZF_HARNESS picks one; no arguments at a terminal shows the menu;
     anything else (scripts, agents, -p) keeps Claude Code."""
     if args and args[0].split('=', 1)[0] == '--harness':
@@ -148,7 +166,7 @@ def choose_harness(cfg, args):
     elif os.environ.get('ZF_HARNESS'):
         name = os.environ['ZF_HARNESS']
     elif not args and sys.stdin.isatty() and sys.stdout.isatty():
-        name = harness_menu(cfg)
+        name = harness_menu(cfg, yolo)
     else:
         name = 'claude'
     name = HARNESS_ALIASES.get(name.strip().lower(), name.strip().lower())
@@ -161,7 +179,7 @@ def choose_harness(cfg, args):
     return name, command, args
 
 
-def harness_launch(cfg, name, env, args):
+def harness_launch(cfg, name, env, args, yolo=False):
     """Point a non-Claude harness at the local route only, through the home setup wrote for it.
     Returns the argument list after the command."""
     home = Path(cfg['workspace']) / '.workstation' / 'harness' / name
@@ -174,14 +192,16 @@ def harness_launch(cfg, name, env, args):
         env.update({'OPENCODE_DISABLE_AUTOUPDATE': '1', 'OPENCODE_DISABLE_MODELS_FETCH': '1',
                     'OPENCODE_DISABLE_FREE_MODELS': '1'})
         # A private server: the shared background service runs with the personal configuration.
-        return ['--standalone', *args]
+        if yolo and args and args[0] == 'run':
+            return ['--standalone', 'run', '--auto', *args[1:]]
+        return ['--standalone', *(['--auto'] if yolo else []), *args]
     if name == 'vibe':
         if not (home / 'config.toml').is_file():
             raise LauncherError('The Vibe home is missing; run setup_work_hermes.py --apply.')
         # VIBE_TEST_DISABLE_KEYRING stops Vibe reading provider keys from the macOS Keychain.
         env.update({'VIBE_HOME': str(home), 'ZF_LOCAL_API_KEY': 'selfhosted',
                     'VIBE_ENABLE_TELEMETRY': 'false', 'VIBE_TEST_DISABLE_KEYRING': '1'})
-        return list(args)
+        return [*(['--auto-approve'] if yolo else []), *args]
     if name == 'dsh':
         patch, web = home / 'local-only.patch.yml', home / 'local-only-web.patch.yml'
         if not patch.is_file() or not web.is_file():
@@ -192,6 +212,10 @@ def harness_launch(cfg, name, env, args):
         profile = args[0] if args and args[0] in {'web', 'headless'} else 'web'
         rest = args[1:] if args and args[0] in {'web', 'headless'} else list(args)
         patches = ['--patch', str(patch)] + (['--patch', str(web)] if profile == 'web' else [])
+        if yolo:
+            if not (home / 'no-approval.patch.yml').is_file():
+                raise LauncherError('The DeepSeek Harness --yolo patch is missing; run setup_work_hermes.py --apply.')
+            patches += ['--patch', str(home / 'no-approval.patch.yml')]
         return [profile, *patches, *rest]
     raise LauncherError('This harness is not configured for the local model yet.')
 
@@ -282,7 +306,8 @@ def main():
     if name == 'zf-claude':
         if Path(cfg['claude_config_dir']) != Path.home()/'.claude':
             env['CLAUDE_CONFIG_DIR'] = cfg['claude_config_dir']
-        os.execve(cfg['claude'], [cfg['claude'], *args], env)
+        yolo, args = take_yolo(args)
+        os.execve(cfg['claude'], [cfg['claude'], *(['--dangerously-skip-permissions'] if yolo else []), *args], env)
     key = {'zf-server1':'1', 'zf-server2':'2', 'zf-z1':'1', 'zf-z2':'2', 'zf-local':'local', 'zf-qwen':'local'}.get(name)
     if name == 'zf-orca':
         key = os.environ.get('ZF_MODEL', 'local')
@@ -298,13 +323,14 @@ def main():
             return 2
         model_env(cfg, key, env)
         os.execve(cfg['orca'], [cfg['orca'], *args], env)
+    yolo, args = take_yolo(args) if key else (False, args)
     if name == 'zf-qwen':
-        harness, command, args = choose_harness(cfg, args)
+        harness, command, args = choose_harness(cfg, args, yolo)
         if harness != 'claude':
-            os.execve(command, [command, *harness_launch(cfg, harness, env, args)], env)
+            os.execve(command, [command, *harness_launch(cfg, harness, env, args, yolo)], env)
     if key:
         model_env(cfg, key, env)
-        os.execve(cfg['claude'], [cfg['claude'], *args], env)
+        os.execve(cfg['claude'], [cfg['claude'], *(['--dangerously-skip-permissions'] if yolo else []), *args], env)
     raise ValueError('Unknown workspace launcher: '+name)
 
 

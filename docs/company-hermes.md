@@ -707,6 +707,18 @@ provider, key, session or plugin loads:
 - **Environment.** The launcher drops `OPENAI_*`, `MISTRAL_*`, `DEEPSEEK_*`, `OPENCODE_*`,
   `VIBE_*` and `DSH_*` from the environment first. It sets `VIBE_TEST_DISABLE_KEYRING=1` so
   Vibe does not read provider keys from the macOS Keychain (service `ai.mistral.vibe`).
+- **`--yolo`** (or `--dangerously-skip-permissions`) anywhere before a literal `--` runs the chosen
+  harness without permission prompts, using each harness's own switch:
+  - Claude Code: `--dangerously-skip-permissions`. `zf-local`, `zf-server1`, `zf-server2` and
+    `zf-claude` accept it too.
+  - OpenCode: `--auto`. Explicit denies in its config still apply.
+  - Vibe: `--auto-approve`.
+  - DeepSeek Harness: a third patch, `no-approval.patch.yml`, that sets its default
+    `workspace-write` preset to `approval: never`. Its file sandbox stays.
+  - With no other arguments at a terminal, the menu still asks which harness, and says "with no
+    permission prompts".
+  - Checked on December 10, 2026: all four fixed the planted bug with `--yolo` and no tool
+    allowances. Without it, Claude Code `-p` was refused the edit and the test still failed.
 - **Shell commands still reach the network.** In every harness, Claude Code included, a
   command the agent runs (`curl`, `git push`) can reach the network: these settings govern the
   harness's own traffic, not its shell. A macOS `sandbox-exec` profile denying all but loopback

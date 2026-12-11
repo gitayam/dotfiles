@@ -130,6 +130,12 @@ supports_images = true
             base/'vibe/config.toml':vibe,
             base/'vibe/AGENTS.md':note('Mistral Vibe',base/'vibe/config.toml','~/.vibe'),
             base/'dsh/local-only.patch.yml':dsh,
+            # zf-qwen --yolo: the default workspace-write preset stops asking; its file sandbox stays.
+            base/'dsh/no-approval.patch.yml':('# Written by setup_work_hermes.py for zf-qwen --yolo.\n'
+                '- id: permission\n  config:\n    presets:\n'
+                '      read-only:\n        sandbox: read-only\n        approval: ask\n'
+                '      workspace-write:\n        sandbox: workspace-write\n        approval: never\n'
+                '      danger-full-access:\n        sandbox: danger-full-access\n        approval: never\n'),
             base/'dsh/local-only-web.patch.yml':(REPO/'shared/work-harness/dsh-local-only-web.patch.yml').read_text()}
 
 
