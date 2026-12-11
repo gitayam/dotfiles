@@ -719,11 +719,46 @@ provider, key, session or plugin loads:
     permission prompts".
   - Checked on December 10, 2026: all four fixed the planted bug with `--yolo` and no tool
     allowances. Without it, Claude Code `-p` was refused the edit and the test still failed.
-- **Shell commands still reach the network.** In every harness, Claude Code included, a
-  command the agent runs (`curl`, `git push`) can reach the network: these settings govern the
-  harness's own traffic, not its shell. A macOS `sandbox-exec` profile denying all but loopback
-  stopped `curl` under DeepSeek Harness. It is not used, because dsh's own sandbox, which
-  confines file writes and asks before actions, cannot run inside it.
+- **`--offline`** stops the agent's commands reaching anything beyond this Mac. By default they
+  can (`curl`, `git push`): the settings above govern each harness's own traffic, not its shell.
+  Each harness keeps its own approval prompts and file confinement:
+  - Claude Code: its built-in sandbox through `--settings`, with an empty strict allowlist (it
+    holds under `--dangerously-skip-permissions`), no unsandboxed retry, and WebFetch and
+    WebSearch denied.
+  - OpenCode and Vibe: the whole harness under `sandbox-exec` with a loopback-only profile.
+    That profile also refuses Unix sockets (so no DNS), LaunchServices and Apple Events, so
+    `open URL` cannot hand a URL to the browser.
+  - DeepSeek Harness: its sandbox calls the `sandbox-exec` on its PATH, so a wrapper in
+    `~/.local/libexec/zf-dsh-netshim/` adds the same network rules to dsh's own file-write
+    profile. Recheck after a dsh update: if dsh calls `/usr/bin/sandbox-exec` directly, the
+    wrapper stops applying.
+  - Breaks inside the session: package installs, `git fetch/push`, web tools and Docker.
+    Loopback servers keep working.
+  - macOS profiles cannot list hosts (`host must be * or localhost`), so an allowlist would need
+    a proxy. Claude Code's sandbox has one (`allowedDomains`).
+  - Proved on December 10, 2026: in all four harnesses, the agent's curl to example.com and
+    1.1.1.1 was refused, the planted bug was still fixed, and no non-loopback socket appeared.
+- **OpenCode now asks** before shell commands, writes outside the project and web fetches
+  (`permission` in its config). Before, its defaults allowed everything. `--yolo` approves
+  asks.
+- **Thinking levels that work.** llama.cpp's Qwen 4 template accepts `none`, `low`, `high` and
+  `xhigh`; `medium`, `minimal` and `max` get HTTP 400.
+  - Vibe declares `thinking_levels`; without them, `off` sent nothing and the server thought at
+    `high`.
+  - OpenCode has `variants` (ctrl+t, or `-m local/<model>#off`).
+  - DeepSeek Harness declares `reasoningEfforts`.
+  - Measured on a question that needs thought, tokens generated with thinking off against high:
+    Vibe 131 against 897, OpenCode 3 against 1,083.
+- **Smaller prompts.**
+  - OpenCode: `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`, since the personal `~/.claude/skills`
+    loaded despite the XDG homes. 11,896 to 5,148 tokens.
+  - Vibe: no subagents, background processes, cron or goal tools. 11,570 to 9,262 tokens.
+  - Claude Code on the local route: `--disallowedTools` for 13 tools it cannot use there.
+    19,931 to 8,828 tokens; it keeps Bash, Read, Edit, Write, Task, TaskStop, Skill and WebFetch.
+- **Compaction sized for 131,072 tokens.** OpenCode `limit.input` leaves room for output.
+  DeepSeek Harness's shipped headroom compacted at 32,768; it now compacts at 90,112.
+- **DeepSeek Harness over ACP.** `zf-qwen --harness dsh acp` speaks Agent Client Protocol on
+  stdio for a terminal or editor client, for example `acpx` (not installed).
 
 Checked on December 10, 2026 with OpenCode 2.4.6, Vibe 3.2.2 and DeepSeek Harness 0.2.3-alpha.2: each fixed a planted bug
 through `zf-qwen --harness ...` (test rerun independently, only the fixed file changed),

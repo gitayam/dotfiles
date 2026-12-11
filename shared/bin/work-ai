@@ -113,26 +113,52 @@ HARNESS_ALIASES = {'claude-code': 'claude', 'cc': 'claude', 'oc': 'opencode', 'd
 YOLO_FLAGS = {'--yolo', '--dangerously-skip-permissions'}
 
 
-def take_yolo(args):
+# --offline: the commands the agent runs reach nothing beyond this Mac (the model is on 127.0.0.1).
+# Package installs, git fetch/push, web tools and Docker stop working inside the session.
+OFFLINE_FLAGS = {'--offline'}
+# OpenCode and Vibe have no OS sandbox of their own, so the whole harness runs under this one:
+# outbound to loopback only (Unix sockets too, so no DNS), and no LaunchServices or Apple Events,
+# so `open URL` cannot hand a URL to an unconfined browser. Every child process inherits it.
+LOOPBACK_ONLY_SB = ('(version 1) (allow default) (deny network-outbound) '
+                    '(allow network-outbound (remote ip "localhost:*")) (deny appleevent-send) '
+                    '(deny mach-lookup (global-name-regex #"^com\\.apple\\.(coreservices\\.launchservicesd|lsd\\.)"))')
+# Claude Code's own sandbox: Bash under its seatbelt and proxy with an empty strict allowlist
+# (it holds under --dangerously-skip-permissions too), no unsandboxed retry; web tools denied.
+CLAUDE_OFFLINE = json.dumps({
+    'sandbox': {'enabled': True, 'failIfUnavailable': True, 'autoAllowBashIfSandboxed': False,
+                'allowUnsandboxedCommands': False,
+                'network': {'allowedDomains': [], 'strictAllowlist': True}},
+    'permissions': {'deny': ['WebFetch', 'WebSearch']}}, separators=(',', ':'))
+# DeepSeek Harness confines each command with the `sandbox-exec` on its PATH; setup installs a
+# wrapper here that adds the network rules to dsh's own file-write profile.
+DSH_NET_SHIM = Path.home() / '.local' / 'libexec' / 'zf-dsh-netshim'
+
+
+def take_flag(args, flags):
     """(present, args without it). Only exact tokens before a literal `--` count."""
-    kept, yolo, literal = [], False, False
+    kept, found, literal = [], False, False
     for arg in args:
-        if not literal and arg in YOLO_FLAGS:
-            yolo = True
+        if not literal and arg in flags:
+            found = True
             continue
         literal = literal or arg == '--'
         kept.append(arg)
-    return yolo, kept
+    return found, kept
+
+
+def take_yolo(args):
+    return take_flag(args, YOLO_FLAGS)
 
 
 def harness_command(cfg, name):
     return cfg['claude'] if name == 'claude' else (cfg.get('harnesses') or {}).get(name)
 
 
-def harness_menu(cfg, yolo=False):
+def harness_menu(cfg, yolo=False, offline=False):
     """Ask a person at a terminal which harness to run the local model in."""
+    modes = [m for m, on in [('no permission prompts', yolo), ('no network for its commands', offline)] if on]
     print(f"Run {cfg['routes']['local']['model']} (this Mac)"
-          + (' with no permission prompts' if yolo else '') + ' in:')
+          + (' with ' + ' and '.join(modes) if modes else '') + ' in:')
     for i, (name, label) in enumerate(HARNESSES, 1):
         missing = not Path(harness_command(cfg, name) or '/nonexistent').exists()
         print(f'  {i}) {label}' + ('  (not installed)' if missing else ''))
@@ -153,7 +179,7 @@ def harness_menu(cfg, yolo=False):
         print('Type a number from the list, or q to quit.')
 
 
-def choose_harness(cfg, args, yolo=False):
+def choose_harness(cfg, args, yolo=False, offline=False):
     """--harness NAME or ZF_HARNESS picks one; no arguments at a terminal shows the menu;
     anything else (scripts, agents, -p) keeps Claude Code."""
     if args and args[0].split('=', 1)[0] == '--harness':
@@ -166,7 +192,7 @@ def choose_harness(cfg, args, yolo=False):
     elif os.environ.get('ZF_HARNESS'):
         name = os.environ['ZF_HARNESS']
     elif not args and sys.stdin.isatty() and sys.stdout.isatty():
-        name = harness_menu(cfg, yolo)
+        name = harness_menu(cfg, yolo, offline)
     else:
         name = 'claude'
     name = HARNESS_ALIASES.get(name.strip().lower(), name.strip().lower())
@@ -179,7 +205,7 @@ def choose_harness(cfg, args, yolo=False):
     return name, command, args
 
 
-def harness_launch(cfg, name, env, args, yolo=False):
+def harness_launch(cfg, name, env, args, yolo=False, offline=False):
     """Point a non-Claude harness at the local route only, through the home setup wrote for it.
     Returns the argument list after the command."""
     home = Path(cfg['workspace']) / '.workstation' / 'harness' / name
@@ -189,8 +215,10 @@ def harness_launch(cfg, name, env, args, yolo=False):
         for var, sub in [('XDG_CONFIG_HOME', 'config'), ('XDG_DATA_HOME', 'data'),
                          ('XDG_STATE_HOME', 'state'), ('XDG_CACHE_HOME', 'cache')]:
             env[var] = str(home / sub)
+        # OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: the personal ~/.claude/skills (44, ~29K chars)
+        # otherwise load in spite of the XDG homes; the first prompt fell from 11,896 to 5,148 tokens.
         env.update({'OPENCODE_DISABLE_AUTOUPDATE': '1', 'OPENCODE_DISABLE_MODELS_FETCH': '1',
-                    'OPENCODE_DISABLE_FREE_MODELS': '1'})
+                    'OPENCODE_DISABLE_FREE_MODELS': '1', 'OPENCODE_DISABLE_CLAUDE_CODE_SKILLS': '1'})
         # A private server: the shared background service runs with the personal configuration.
         if yolo and args and args[0] == 'run':
             return ['--standalone', 'run', '--auto', *args[1:]]
@@ -208,16 +236,32 @@ def harness_launch(cfg, name, env, args, yolo=False):
             raise LauncherError('The DeepSeek Harness patches are missing; run setup_work_hermes.py --apply.')
         env.update({'DSH_HOME': str(home), 'LOCAL_LLM_API_KEY': 'selfhosted',
                     'DSH_TELEMETRY_MODE': 'DISABLED'})
-        # No terminal UI ships: `web` (the default) serves a page on 127.0.0.1; `headless` runs one task.
-        profile = args[0] if args and args[0] in {'web', 'headless'} else 'web'
-        rest = args[1:] if args and args[0] in {'web', 'headless'} else list(args)
-        patches = ['--patch', str(patch)] + (['--patch', str(web)] if profile == 'web' else [])
+        # No terminal UI ships: `web` (the default) serves a page on 127.0.0.1; `headless` runs one
+        # task; `acp` speaks Agent Client Protocol on stdio for a terminal or editor client.
+        profiles = {'web', 'headless', 'acp'}
+        profile = args[0] if args and args[0] in profiles else 'web'
+        rest = args[1:] if args and args[0] in profiles else list(args)
+        extra = {'web': web, 'acp': home / 'local-only-acp.patch.yml'}.get(profile)
+        if extra is not None and not extra.is_file():
+            raise LauncherError('The DeepSeek Harness patches are missing; run setup_work_hermes.py --apply.')
+        patches = ['--patch', str(patch)] + (['--patch', str(extra)] if extra else [])
         if yolo:
             if not (home / 'no-approval.patch.yml').is_file():
                 raise LauncherError('The DeepSeek Harness --yolo patch is missing; run setup_work_hermes.py --apply.')
             patches += ['--patch', str(home / 'no-approval.patch.yml')]
+        if offline:
+            if not os.access(DSH_NET_SHIM / 'sandbox-exec', os.X_OK):
+                raise LauncherError('The DeepSeek Harness network wrapper is missing; run setup_work_hermes.py --apply.')
+            env['PATH'] = str(DSH_NET_SHIM) + ':' + env['PATH']
         return [profile, *patches, *rest]
     raise LauncherError('This harness is not configured for the local model yet.')
+
+
+# Claude Code on the local route: these tools cost ~11K prompt tokens (19,931 -> 8,828 measured)
+# and do nothing useful there. Prompt reading is the local model's slow part.
+LOCAL_CLAUDE_DISALLOWED = ['Monitor', 'SendMessage', 'Workflow', 'ScheduleWakeup', 'CronCreate',
+                           'CronDelete', 'CronList', 'EnterWorktree', 'ExitWorktree', 'ReportFindings',
+                           'ListAgents', 'NotebookEdit', 'WebSearch']
 
 
 def request(url, payload=None, key='selfhosted', timeout=180):
@@ -324,13 +368,22 @@ def main():
         model_env(cfg, key, env)
         os.execve(cfg['orca'], [cfg['orca'], *args], env)
     yolo, args = take_yolo(args) if key else (False, args)
+    offline, args = take_flag(args, OFFLINE_FLAGS) if key else (False, args)
     if name == 'zf-qwen':
-        harness, command, args = choose_harness(cfg, args, yolo)
+        harness, command, args = choose_harness(cfg, args, yolo, offline)
         if harness != 'claude':
-            os.execve(command, [command, *harness_launch(cfg, harness, env, args, yolo)], env)
+            argv = [command, *harness_launch(cfg, harness, env, args, yolo, offline)]
+            if offline and harness in {'opencode', 'vibe'}:
+                command, argv = '/usr/bin/sandbox-exec', ['sandbox-exec', '-p', LOOPBACK_ONLY_SB, *argv]
+            os.execve(command, argv, env)
     if key:
         model_env(cfg, key, env)
-        os.execve(cfg['claude'], [cfg['claude'], *(['--dangerously-skip-permissions'] if yolo else []), *args], env)
+        # One `=` token: a bare list would also swallow a prompt that follows it.
+        trim = ['--disallowedTools=' + ','.join(LOCAL_CLAUDE_DISALLOWED)] if key == 'local' else []
+        if offline:
+            trim.append('--settings=' + CLAUDE_OFFLINE)
+        os.execve(cfg['claude'], [cfg['claude'], *(['--dangerously-skip-permissions'] if yolo else []),
+                                  *trim, *args], env)
     raise ValueError('Unknown workspace launcher: '+name)
 
 

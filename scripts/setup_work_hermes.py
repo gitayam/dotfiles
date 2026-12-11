@@ -41,8 +41,17 @@ def harness_files(route,state):
               'enabled_providers':['local'],'share':'disabled','autoupdate':False,
               'provider':{'local':{'npm':'@ai-sdk/openai-compatible','name':route['name'],
                   'options':{'baseURL':url,'apiKey':'selfhosted'},
-                  'models':{model:{'name':f"{model} ({route['name']})",'limit':{'context':context,'output':output},
-                                   'tool_call':True,'attachment':True,'reasoning':True}}}}}
+                  'models':{model:{'name':f"{model} ({route['name']})",
+                                   # input + output fit the window: it compacts near 82K instead of 111K.
+                                   'limit':{'context':context,'input':context-output,'output':output},
+                                   'tool_call':True,'attachment':True,'reasoning':True,
+                                   # ctrl+t or -m local/<model>#off. llama.cpp's Qwen 4 template accepts
+                                   # none/low/high/xhigh; medium and max are refused with HTTP 400.
+                                   'variants':{level:{'reasoningEffort':'none' if level=='off' else level}
+                                               for level in ['off','low','high','xhigh']}}}}},
+              'websearch':False,'compaction':{'auto':True,'buffer':'15%'},
+              # OpenCode 2.4.6 allows everything by default, so it never asked. --yolo (--auto) approves asks.
+              'permission':{'bash':'ask','external_directory':'ask','webfetch':'ask','websearch':'deny'}}
     q=json.dumps
     # Each harness tells the model what it is: Vibe's own prompt otherwise says "Mistral".
     identity=(f"You are {model}, an open-weight model served by llama.cpp on this Mac at {url} "
@@ -61,6 +70,10 @@ experimental_enable_mistral_mcp_connector = false
 experimental_enable_remote_plugins = false
 experimental_enable_registry_skills = false
 experimental_shared_app_server = false
+# Fewer tools in every prompt (11,570 -> 9,262 tokens measured on the first request).
+enable_subagents = false
+enable_background_processes = false
+disabled_tools = ["cron", "create_goal", "get_goal", "update_goal"]
 
 [experiments]
 enable = false
@@ -82,7 +95,12 @@ name = {q(model)}
 provider = "workmac"
 alias = "local"
 display_name = {q(route['name'])}
-temperature = 0.8
+# Without declared levels Vibe sends nothing for "off" and the server thinks at "high".
+thinking_levels = ["off", "low", "high", "xhigh"]
+thinking = "high"
+# Qwen 4's model card, thinking mode.
+temperature = 1.0
+top_p = 0.95
 max_context_length = {context}
 max_output_tokens = {output}
 supports_images = true
@@ -111,7 +129,9 @@ supports_images = true
         api: openai-completions
         baseURL: {q(url)}
         apiKeyEnv: LOCAL_LLM_API_KEY
+        reasoning: high
         compat:
+          supportsReasoningEffort: true
           supportsDeveloperRole: false
           maxTokensField: max_tokens
           supportsStore: false
@@ -120,10 +140,22 @@ supports_images = true
             name: {q(route['name'])}
             contextWindow: {context}
             maxTokens: {output}
+            input: [text, image]
+            reasoningEfforts:
+              "off": none
+              low: low
+              high: high
+              xhigh: xhigh
 - id: agent-default-model
   config:
     provider: local
     model: {q(model)}
+# The shipped headroom (65,536) suits DeepSeek's 1M routes and compacts at 32,768 tokens here;
+# this moves it to {context} - {output} - 8192.
+- id: compaction-basic
+  config:
+    headroomTokens: 8192
+    maxTokens: 16384
 """+''.join(f'- id: {row}\n  disabled: true\n' for row in off))
     return {base/'opencode/config/opencode/opencode.json':json.dumps(opencode,indent=2)+'\n',
             base/'opencode/config/opencode/AGENTS.md':note('OpenCode',base/'opencode/config/opencode/opencode.json','~/.config/opencode'),
@@ -136,6 +168,8 @@ supports_images = true
                 '      read-only:\n        sandbox: read-only\n        approval: ask\n'
                 '      workspace-write:\n        sandbox: workspace-write\n        approval: never\n'
                 '      danger-full-access:\n        sandbox: danger-full-access\n        approval: never\n'),
+            # The `acp` profile (Agent Client Protocol, for a terminal or editor client) pins its own route.
+            base/'dsh/local-only-acp.patch.yml':f'- id: acp\n  config:\n    provider: local\n    model: {q(model)}\n',
             base/'dsh/local-only-web.patch.yml':(REPO/'shared/work-harness/dsh-local-only-web.patch.yml').read_text()}
 
 
@@ -576,6 +610,10 @@ def main():
     write(state/'config.json',json.dumps(cfg,indent=2)+'\n',a.apply)
     for path,text in harness_files(routes['local'],state).items():
         write(path,text,a.apply)
+    # zf-qwen --offline for DeepSeek Harness: its sandbox calls the `sandbox-exec` on PATH; this
+    # wrapper adds loopback-only network rules. Outside workspaces and /tmp: dsh lets commands write there.
+    write(home/'.local/libexec/zf-dsh-netshim/sandbox-exec',
+          (REPO/'shared/work-harness/dsh-sandbox-exec-netshim.sh').read_bytes(),a.apply,0o700)
     link(state/'harness/opencode/config/opencode/plugins/ai-policy',REPO/'shared/opencode/plugins/ai-policy',a.apply)
     repair_paperclip_shim(Path(cfg['paperclip']),Path('/opt/homebrew/opt/node/bin/node'),a.apply)
     metadata=state/'paperclip.json'

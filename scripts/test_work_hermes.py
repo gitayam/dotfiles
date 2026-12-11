@@ -236,6 +236,15 @@ class WorkRoutes(unittest.TestCase):
         for row in ['session-telemetry-otel','otel','llm-deepseek','web-search-deepseek','plugin-manager','session-log-deepseek']:
             self.assertIn(f'- id: {row}\n  disabled: true\n',dsh)
         self.assertIn('desktop-product-telemetry',files[Path('/w/.workstation/harness/dsh/local-only-web.patch.yml')])
+        # Thinking levels the server accepts, and compaction sized for the window.
+        model=oc['provider']['local']['models']['qwen4-35b-a3b']
+        self.assertEqual(model['variants']['off'],{'reasoningEffort':'none'})
+        self.assertEqual(set(model['variants']),{'off','low','high','xhigh'})
+        self.assertEqual(model['limit']['input']+model['limit']['output'],131072)
+        self.assertEqual((vibe['models'][0]['thinking_levels'],vibe['models'][0]['temperature']),(['off','low','high','xhigh'],1.0))
+        self.assertNotIn('medium',dsh);self.assertIn('supportsReasoningEffort: true',dsh);self.assertIn('headroomTokens: 8192',dsh)
+        self.assertIn('provider: local',files[Path('/w/.workstation/harness/dsh/local-only-acp.patch.yml')])
+        self.assertEqual(oc['permission'],{'bash':'ask','external_directory':'ask','webfetch':'ask','websearch':'deny'})
 
     def test_zf_qwen_harness_choice(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -266,6 +275,9 @@ class WorkRoutes(unittest.TestCase):
             self.assertEqual((env['VIBE_HOME'],env['ZF_LOCAL_API_KEY'],env['VIBE_TEST_DISABLE_KEYRING']),(str(root/'company/.workstation/harness/vibe'),'selfhosted','1'))
             cmd,argv,env=launch(['zf-qwen'],tty=True,answers=[''])
             self.assertEqual((cmd,env['ANTHROPIC_MODEL']),(str(bins['claude']),'gemma-4-26b-a4b'))
+            trim='--disallowedTools='+','.join(ai.LOCAL_CLAUDE_DISALLOWED)
+            self.assertEqual(argv,[str(bins['claude']),trim])
+            self.assertIn('WebSearch',trim);self.assertNotIn('Agent,',trim)
             # Named on the command line or in ZF_HARNESS: no menu, arguments pass through.
             cmd,argv,env=launch(['zf-qwen','--harness','oc','/some/repo'])
             self.assertEqual(argv,[str(bins['opencode']),'--standalone','/some/repo'])
@@ -273,7 +285,7 @@ class WorkRoutes(unittest.TestCase):
             self.assertEqual(argv,[str(bins['vibe']),'-p','fix it'])
             # Scripts and agents keep Claude Code; zf-local never asks.
             cmd,argv,env=launch(['zf-qwen','-p','fix it'],tty=True)
-            self.assertEqual(argv,[str(bins['claude']),'-p','fix it'])
+            self.assertEqual(argv,[str(bins['claude']),trim,'-p','fix it'])
             cmd,argv,env=launch(['zf-local'],tty=True)
             self.assertEqual(cmd,str(bins['claude']))
             # DeepSeek Harness: the web page by default, headless when asked, its patches either way.
@@ -286,7 +298,7 @@ class WorkRoutes(unittest.TestCase):
             self.assertEqual(argv,[str(bins['dsh']),'headless','--patch',str(home/'local-only.patch.yml'),'fix it'])
             # --yolo: each harness's own no-prompt switch, wherever the flag sits, and the menu still asks which.
             (home/'no-approval.patch.yml').write_text('x')
-            yolo={'claude':['--dangerously-skip-permissions'],'opencode':['--standalone','--auto'],'vibe':['--auto-approve'],
+            yolo={'claude':['--dangerously-skip-permissions',trim],'opencode':['--standalone','--auto'],'vibe':['--auto-approve'],
                   'dsh':['web','--patch',str(home/'local-only.patch.yml'),'--patch',str(home/'local-only-web.patch.yml'),
                          '--patch',str(home/'no-approval.patch.yml')]}
             for choice,name in [('1','claude'),('2','opencode'),('3','dsh'),('4','vibe')]:
@@ -297,9 +309,32 @@ class WorkRoutes(unittest.TestCase):
             cmd,argv,env=launch(['zf-qwen','--dangerously-skip-permissions','--harness','dsh','headless','fix it'])
             self.assertEqual(argv[-3:],['--patch',str(home/'no-approval.patch.yml'),'fix it'])
             cmd,argv,env=launch(['zf-local','--yolo','-p','x'])
-            self.assertEqual(argv,[str(bins['claude']),'--dangerously-skip-permissions','-p','x'])
+            self.assertEqual(argv,[str(bins['claude']),'--dangerously-skip-permissions',trim,'-p','x'])
+            # The organization servers keep every tool.
+            cmd,argv,env=launch(['zf-server1','-p','x'])
+            self.assertEqual(argv,[str(bins['claude']),'-p','x'])
+            # DeepSeek Harness over Agent Client Protocol, for a terminal or editor client.
+            (home/'local-only-acp.patch.yml').write_text('x')
+            cmd,argv,env=launch(['zf-qwen','--harness','dsh','acp'])
+            self.assertEqual(argv,[str(bins['dsh']),'acp','--patch',str(home/'local-only.patch.yml'),'--patch',str(home/'local-only-acp.patch.yml')])
             cmd,argv,env=launch(['zf-qwen','--harness','vibe','-p','--','--yolo'])   # after `--` it is text
             self.assertEqual(argv,[str(bins['vibe']),'-p','--','--yolo'])
+            # --offline: Claude Code's own sandbox; OpenCode and Vibe wrapped whole; dsh's wrapper first on PATH.
+            cmd,argv,env=launch(['zf-qwen','--offline','--harness','claude','-p','x'])
+            self.assertEqual(argv[:2],[str(bins['claude']),trim])
+            settings=json.loads(argv[2].split('=',1)[1])
+            self.assertEqual(settings['sandbox']['network'],{'allowedDomains':[],'strictAllowlist':True})
+            self.assertIs(settings['sandbox']['allowUnsandboxedCommands'],False)
+            for name in ['opencode','vibe']:
+                cmd,argv,env=launch(['zf-qwen','--offline','--harness',name])
+                self.assertEqual((cmd,argv[:2],argv[3]),('/usr/bin/sandbox-exec',['sandbox-exec','-p'],str(bins[name])))
+                self.assertIn('(deny network-outbound)',argv[2])
+            shim=Path(tmp)/'home/.local/libexec/zf-dsh-netshim/sandbox-exec';shim.parent.mkdir(parents=True);shim.write_text('');shim.chmod(0o700)
+            with patch.object(ai,'DSH_NET_SHIM',shim.parent):
+                cmd,argv,env=launch(['zf-qwen','--offline','--harness','dsh','headless','x'])
+            self.assertEqual(cmd,str(bins['dsh']));self.assertTrue(env['PATH'].startswith(str(shim.parent)+':'))
+            cmd,argv,env=launch(['zf-qwen','--harness','vibe'])        # not asked for: unchanged
+            self.assertEqual(cmd,str(bins['vibe']))
             cfg['harnesses']['dsh']=str(root/'absent/dsh')
             for bad,message in [(['zf-qwen','--harness','dsh'],'not installed'),(['zf-qwen','--harness','gemini'],'Unknown harness'),
                                 (['zf-qwen','--harness'],'needs a name')]:
