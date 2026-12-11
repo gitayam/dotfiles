@@ -146,6 +146,10 @@ turn/process and wait; do not force a restart. The installed login service and
 the currently running gateway are separate states: verify both after a safe
 restart. Native Desktop can use the existing gateway while that restart waits.
 Hermes uses an approved fallback chain between the local model (Qwen 4) and organization server1.
+Each fallback entry carries its own `base_url`, `api_key` and `api_mode`: Hermes's fallback
+resolver builds the client from the entry and does not read `providers:`, so entries with only
+provider and model failed with "Fallback to local failed: provider not configured" from at
+least December 3 to December 10, 2026. `hermes -p <role> fallback check --live` tests each entry.
 The selected primary is omitted from its own chain; routes below the 64K main
 context floor are excluded. server2 remains available for bounded CLI work. Text
 auxiliary and explicitly pinned delegated calls have their own approved chains;

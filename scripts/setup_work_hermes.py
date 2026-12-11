@@ -250,10 +250,16 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
     provider = lambda key: {'1':'server1','2':'server2'}.get(key,key)
     if default not in {'local','1'} or routes[default]['context']<65536:
         raise ValueError('Hermes main routing requires an approved route with at least 64K context.')
+    # A fallback entry carries its own address and key: Hermes's fallback resolver builds the
+    # client from the entry and does not look the provider up under providers:, so an entry
+    # with only provider and model failed with "provider not configured" (seen 2026-12-03
+    # to 2026-12-10, while server1 was down; `hermes fallback check --live` reports it).
+    def route_entry(key):
+        return {'provider':provider(key),'model':routes[key]['model'],'base_url':routes[key]['url'],
+                'api_key':'selfhosted','api_mode':'chat_completions'}
     # Only these approved routes can carry a full Hermes session. z2 remains
     # available to bounded CLI tasks, but its 49,152-token window is too small.
-    fallback=[{'provider':provider(key),'model':routes[key]['model']}
-              for key in ['local','1'] if key!=default and routes[key]['context']>=65536]
+    fallback=[route_entry(key) for key in ['local','1'] if key!=default and routes[key]['context']>=65536]
     cfg['model'] = {'provider':provider(default),'default':routes[default]['model']}
     cfg['providers'] = {provider(key): {'name':provider(key),'base_url':r['url'],'api_key':'selfhosted',
         'api_mode':'chat_completions','model':r['model'],'request_timeout_seconds':120,
@@ -268,8 +274,7 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
     for slot in SLOTS:
         entry = dict(aux.get(slot,{}) if isinstance(aux.get(slot,{}),dict) else {})
         selected=auxiliary_models.get(slot,'local' if slot=='vision' else default)
-        slot_fallback=[{'provider':provider(key),'model':routes[key]['model']}
-                       for key in ['local','1'] if key!=selected and routes[key]['context']>=65536]
+        slot_fallback=[route_entry(key) for key in ['local','1'] if key!=selected and routes[key]['context']>=65536]
         entry.update({'provider':provider(selected),'model':routes[selected]['model'],
             'base_url':routes[selected]['url'],'api_key':'selfhosted',
             'api_mode':'chat_completions','fallback_chain':[] if slot=='vision' else slot_fallback})
@@ -291,8 +296,7 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
         raise ValueError('Delegation requires an approved full-context route.')
     delegation=cfg.setdefault('delegation',{})
     delegation.update({'provider':provider(delegation_model),'model':routes[delegation_model]['model'],
-        'fallback_providers':[{'provider':provider(k),'model':routes[k]['model']}
-            for k in ['local','1'] if k!=delegation_model and routes[k]['context']>=65536]})
+        'fallback_providers':[route_entry(k) for k in ['local','1'] if k!=delegation_model and routes[k]['context']>=65536]})
     for key,value in {'max_concurrent_children':3,'max_spawn_depth':1,'oneshot_max_children':6,
                       'max_iterations':12,'child_timeout_seconds':300,'worktree_isolation':True}.items():
         delegation.setdefault(key,value)

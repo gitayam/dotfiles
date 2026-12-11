@@ -26,6 +26,9 @@ ROUTES={key:dict(name=key,url=f'http://127.0.0.1:{port}/v1',model=model,context=
           ('1',8001,'glm-5.3-flash',262144),('2',8002,'openai/gpt-oss-120b',49152)]}
 CFG=dict(routes=ROUTES,scope='workspace',workspace='/tmp/company',enterprise_org='test-org')
 PRIVATE='company/.workstation/config.json'
+# A fallback entry carries its own address and key (Hermes's fallback resolver does not read providers:).
+FB=lambda key:{'provider':{'1':'server1','2':'server2'}.get(key,key),'model':ROUTES[key]['model'],
+               'base_url':ROUTES[key]['url'],'api_key':'selfhosted','api_mode':'chat_completions'}
 ROOT='hermes/config.yaml'
 DECOMPOSE=[('absent',{}),('on',{'kanban_auto_decompose':True}),('off',{'kanban_auto_decompose':False})]
 
@@ -368,9 +371,9 @@ class WorkRoutes(unittest.TestCase):
         self.assertEqual(cfg['model']['provider'],'server1')
         self.assertEqual(cfg['agent']['max_turns'],24)
         self.assertEqual(cfg['auxiliary']['title_generation']['provider'],'local')
-        self.assertEqual(cfg['auxiliary']['title_generation']['fallback_chain'],[{'provider':'server1','model':ROUTES['1']['model']}])
+        self.assertEqual(cfg['auxiliary']['title_generation']['fallback_chain'],[FB('1')])
         self.assertEqual(cfg['auxiliary']['review']['provider'],'server1')
-        self.assertEqual(cfg['auxiliary']['review']['fallback_chain'],[{'provider':'local','model':ROUTES['local']['model']}])
+        self.assertEqual(cfg['auxiliary']['review']['fallback_chain'],[FB('local')])
         self.assertEqual(cfg['auxiliary']['vision']['fallback_chain'],[])
         self.assertEqual(cfg['delegation']['provider'],'server1')
 
@@ -391,7 +394,7 @@ class WorkRoutes(unittest.TestCase):
         self.assertNotIn('code_execution',cfg['platform_toolsets']['cli'])
         self.assertTrue({'terminal','file','kanban','skills'}.issubset(cfg['platform_toolsets']['cli']))
         self.assertIn('code_execution',hermes_config({},ROUTES,Path('/tmp/company'))['platform_toolsets']['cli'])
-        self.assertEqual(cfg['fallback_providers'],[{'provider':'server1','model':'glm-5.3-flash'}])
+        self.assertEqual(cfg['fallback_providers'],[FB('1')])
         self.assertEqual(cfg['agent']['run_budget_seconds'],900)
         self.assertEqual(cfg['agent']['max_turns'],16)
         custom=worker_config({'agent':{'run_budget_seconds':300,'max_turns':8}},ROUTES,Path('/tmp/company'),'local')
@@ -550,10 +553,10 @@ class WorkRoutes(unittest.TestCase):
             'approvals':{'mode':'off','deny':['sentinel']}},ROUTES,Path('/tmp/company'),company_roles=True)
         self.assertEqual(cfg['model']['provider'],'local')
         self.assertEqual(cfg['delegation']['provider'],'server1')
-        expected=[{'provider':'server1','model':'glm-5.3-flash'}]
+        expected=[FB('1')]
         self.assertEqual(cfg['fallback_providers'],expected)
         self.assertNotIn('fallback_model',cfg)
-        self.assertEqual(cfg['delegation']['fallback_providers'],[{'provider':'local','model':ROUTES['local']['model']}])
+        self.assertEqual(cfg['delegation']['fallback_providers'],[FB('local')])
         for slot in SLOTS:
             self.assertEqual(cfg['auxiliary'][slot]['base_url'],ROUTES['local']['url'])
             self.assertEqual(cfg['auxiliary'][slot]['fallback_chain'],[] if slot=='vision' else expected)
@@ -567,7 +570,7 @@ class WorkRoutes(unittest.TestCase):
 
     def test_fallback_uses_other_approved_route_and_rejects_short_main_context(self):
         cfg=hermes_config({},ROUTES,Path('/tmp/company'),'1')
-        self.assertEqual(cfg['fallback_providers'],[{'provider':'local','model':'gemma-4-26b-a4b'}])
+        self.assertEqual(cfg['fallback_providers'],[FB('local')])
         self.assertEqual(cfg['auxiliary']['vision']['provider'],'local')
         self.assertEqual(cfg['auxiliary']['vision']['fallback_chain'],[])
         with self.assertRaises(ValueError):hermes_config({},ROUTES,Path('/tmp/company'),'2')
