@@ -400,6 +400,10 @@ if command -v sops >/dev/null && command -v age-keygen >/dev/null; then
     fi
   }
   check "secret: add-device accepts post-quantum age keys and rejects truncated ones" secret_pq_device
+  # age 1.4 makes post-quantum keys unless told otherwise: init keeps the classic X25519 kind,
+  # short to share and the same as existing stores
+  secret_init_classic() { [[ "$(d1 pubkey)" =~ ^age1[02-9ac-hj-np-z]{58}$ ]]; }
+  check "secret: init makes a classic X25519 key" secret_init_classic
   secret_set_needs_decrypt() {
     local before; before=$(d1 list ai | tr '\n' ' ')
     printf 'x\n' | d2 set ai OTHER >/dev/null 2>&1 && return 1   # h2 is no longer a recipient
