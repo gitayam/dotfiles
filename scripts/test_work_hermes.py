@@ -585,6 +585,32 @@ class WorkRoutes(unittest.TestCase):
                 p.write_text(json.dumps({'oauthAccount':{'organizationUuid':org,'organizationType':tier}}))
                 self.assertEqual(ai.check_claude(CFG,{}) is None,allowed)
 
+    def test_desktop_app_enterprise_login_is_the_enterprise_route(self):
+        # The Claude desktop app names Anthropic's endpoint and supplies its own login.
+        desktop=dict(ANTHROPIC_BASE_URL='https://api.anthropic.com',CLAUDE_CODE_OAUTH_TOKEN='set',
+                     CLAUDE_CODE_ORGANIZATION_UUID='test-org',CLAUDE_CODE_SUBSCRIPTION_TYPE='enterprise')
+        with tempfile.TemporaryDirectory() as tmp,patch.object(ai.Path,'home',return_value=Path(tmp)):
+            self.assertIsNone(ai.check_claude(CFG,desktop))
+            self.assertIsNone(ai.check_claude(CFG,dict(desktop,ANTHROPIC_BASE_URL='https://api.anthropic.com/')))
+            self.assertIsNone(ai.check_claude(CFG,dict(desktop,ANTHROPIC_MODEL='claude-opus-5-5')))
+            for change in [dict(CLAUDE_CODE_ORGANIZATION_UUID='other-org'),
+                           dict(CLAUDE_CODE_SUBSCRIPTION_TYPE='pro'),
+                           dict(CLAUDE_CODE_ORGANIZATION_UUID=''),
+                           dict(ANTHROPIC_MODEL='glm-5.3-flash'),
+                           dict(ANTHROPIC_BASE_URL='https://api.anthropic.com.evil.invalid'),
+                           dict(ANTHROPIC_API_KEY='set')]:
+                self.assertIsNotNone(ai.check_claude(CFG,dict(desktop,**change)),change)
+
+    def test_host_login_decides_the_account_over_the_saved_one(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp,patch.object(ai.Path,'home',return_value=Path(tmp)):
+            (Path(tmp)/'.claude.json').write_text(json.dumps(
+                {'oauthAccount':{'organizationUuid':'test-org','organizationType':'claude_enterprise'}}))
+            self.assertIsNone(ai.check_claude(CFG,{}))
+            self.assertIsNotNone(ai.check_claude(CFG,dict(CLAUDE_CODE_OAUTH_TOKEN='set')))
+            self.assertIsNotNone(ai.check_claude(CFG,dict(CLAUDE_CODE_OAUTH_TOKEN='set',
+                CLAUDE_CODE_ORGANIZATION_UUID='personal-org',CLAUDE_CODE_SUBSCRIPTION_TYPE='max')))
+
     def test_scope_and_personal_default_separation(self):
         self.assertTrue(ai.in_scope(CFG,'/tmp/company/project'))
         self.assertTrue(ai.in_scope(dict(CFG,scope='device'),'/tmp/personal'))

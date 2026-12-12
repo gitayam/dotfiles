@@ -37,6 +37,9 @@ def in_scope(cfg, cwd):
 def check_claude(cfg, env):
     """Check the selected route; do not infer permission from a model's vendor alone."""
     base = env.get('ANTHROPIC_BASE_URL', '').rstrip('/')
+    if base.lower() == 'https://api.anthropic.com':
+        # The Claude desktop app names Anthropic's own endpoint; that is the Enterprise route below.
+        base = ''
     if any(env.get(k) for k in ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
                               'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_API_KEY']):
         return 'Company work requires Enterprise Claude or an approved organization endpoint.'
@@ -48,18 +51,26 @@ def check_claude(cfg, env):
         if not route or not models or any(m != route['model'] for m in models):
             return 'Unapproved company model route. Use zf-server1, zf-server2 or zf-local (zf-qwen).'
         return None
-    state = Path(env.get('CLAUDE_CONFIG_DIR', str(Path.home()/'.claude'))).with_suffix('.json')
-    # Claude's default state file is ~/.claude.json; a custom config dir uses .claude.json inside it.
-    if env.get('CLAUDE_CONFIG_DIR') and Path(env['CLAUDE_CONFIG_DIR']) != Path.home()/'.claude':
-        state = Path(env['CLAUDE_CONFIG_DIR']) / '.claude.json'
-    try:
-        account = json.loads(state.read_text()).get('oauthAccount', {})
-    except (OSError, ValueError):
-        account = {}
-    if account.get('organizationUuid') != cfg['enterprise_org']:
+    if env.get('CLAUDE_CODE_OAUTH_TOKEN'):
+        # A login the host passes in (the desktop app does) is the account in use, whatever
+        # ~/.claude.json holds; without its organization there is nothing to check it against.
+        org = env.get('CLAUDE_CODE_ORGANIZATION_UUID')
+        enterprise = env.get('CLAUDE_CODE_SUBSCRIPTION_TYPE') == 'enterprise'
+    else:
+        state = Path(env.get('CLAUDE_CONFIG_DIR', str(Path.home()/'.claude'))).with_suffix('.json')
+        # Claude's default state file is ~/.claude.json; a custom config dir uses .claude.json inside it.
+        if env.get('CLAUDE_CONFIG_DIR') and Path(env['CLAUDE_CONFIG_DIR']) != Path.home()/'.claude':
+            state = Path(env['CLAUDE_CONFIG_DIR']) / '.claude.json'
+        try:
+            account = json.loads(state.read_text()).get('oauthAccount', {})
+        except (OSError, ValueError):
+            account = {}
+        org = account.get('organizationUuid')
+        enterprise = account.get('organizationType') == 'claude_enterprise'
+    if org != cfg['enterprise_org']:
         return 'Sign into the company Enterprise account with zf-claude auth login --claudeai --sso.'
-    if account.get('organizationType') != 'claude_enterprise':
-        return 'The saved account is not a Claude Enterprise organization.'
+    if not enterprise:
+        return 'The signed-in account is not a Claude Enterprise organization.'
     if any(not (m.startswith('claude-') or m in {'opus', 'sonnet', 'haiku', 'default'}) for m in models):
         return 'An unapproved model override remains in the Enterprise environment.'
     return None
