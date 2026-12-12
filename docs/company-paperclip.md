@@ -242,6 +242,16 @@ script every scheduled job of this setup runs under `jobs`, and
 missing. Moving an already loaded monitor from the checkout's file to the copy
 changes its settings: stop it first (see below), then apply.
 
+`--health` also lists the model each approved model route serves (`routes`, from
+`GET /models` on each loopback route of the private `config.json`; it lists and never
+asks a model), and `routes_serve_configured_models` fails when a route answers with a
+model other than the configured one. A route that does not answer is listed as
+unreachable and not failed, since tunnels are off by design on some days. On
+2026-12-11 a shared server's administrator replaced its model twice in one evening;
+every board card set to the configured model fell back to the local model without a
+warning, up to sixteen workers shared its two slots, and a laptop on battery ran down.
+Only `zf-status`, run by hand, had said so.
+
 `--health` also compares the running server version with its enrolled source,
 checks startup readiness and database backup health. Instance-wide native
 recovery counters can include historical or other-company issues; they are

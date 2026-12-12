@@ -258,6 +258,43 @@ def job_health(state, report, agents=None):
     return report
 
 
+def list_models(url):
+    """The model names a loopback route lists (GET <url>/models). It lists, never asks a model; it sends the same placeholder
+    key zf-status sends and reads no secret. No proxy, no redirect, loopback only."""
+    parsed=urllib.parse.urlsplit(url)
+    if parsed.scheme!='http' or parsed.hostname not in {'localhost','127.0.0.1','::1'} or parsed.username or parsed.password:
+        raise ValueError('A company model route must be loopback.')
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):return None
+    req=urllib.request.Request(url.rstrip('/')+'/models',headers={'User-Agent':'Company-Paperclip-Audit/1.0','Authorization':'Bearer selfhosted'})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect).open(req,timeout=8) as r:data=json.load(r)
+    return [m.get('id') for m in data.get('data') or [] if isinstance(m,dict)]
+
+
+def route_health(state, report, fetch=None):
+    """Say which model each approved route serves, and fail when one answers with a model other than the one configured.
+
+    On 2026-12-11 server1's administrator replaced its model twice in three hours (the configured model, then another,
+    then back). Every board card set to the configured model fell back to the local one, and up to sixteen workers shared
+    its two slots on a laptop's battery; nothing reported it, since only zf-status, run by hand, says MODEL MISSING. A route
+    that does not answer is listed and not failed: tunnels are off by design on some days. Read-only."""
+    state=Path(state).expanduser();cfg=json.loads((state/'config.json').read_text())
+    fetch=fetch or list_models;routes={}
+    for key,route in sorted((cfg.get('routes') or {}).items()):
+        entry={'name':route.get('name') or key,'expected':route.get('model'),'served':None}
+        try:
+            entry['served']=list(fetch(route['url']))
+            entry['status']='serves the configured model' if route.get('model') in entry['served'] else 'serves another model'
+        except (OSError,ValueError,KeyError,TypeError) as exc:
+            entry['status']='unreachable';entry['error']=type(exc).__name__
+        routes[key]=entry
+    if routes:
+        report['checks']['routes_serve_configured_models']=all(e['status']!='serves another model' for e in routes.values())
+        report['routes']=routes;report['all_pass']=all(report['checks'].values())
+        report['scope']+='; the model each approved route lists (never asked), failing only when one lists another model'
+    return report
+
+
 def write_report(path, report):
     """Replace only the latest private snapshot, including incomplete checks."""
     path=Path(path).expanduser();path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -305,7 +342,7 @@ def main():
     a=p.parse_args()
     try:
         report=collect(a.state)
-        if a.health:service_health(a.state,report);job_health(a.state,report);launcher_health(report)
+        if a.health:service_health(a.state,report);job_health(a.state,report);launcher_health(report);route_health(a.state,report)
         if a.board:report['boards']=[board_health(a.state,b) for b in a.board]
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
         report={'observed_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'all_pass':False,
