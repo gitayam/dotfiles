@@ -27,6 +27,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 # Global variables to store user preferences
 INSTALL_DESKTOP_APPS="n"
+EDITOR_NONE=11
 EDITOR_CHOICES=()
 TERMINAL_CHOICES=()
 AI_CHOICES=()
@@ -485,7 +486,8 @@ menu_editors() {
   menu_item "7. Paperclip (orchestrator: a local web UI that runs teams of agents with budgets; npm, Node 24.11+)" "npm:paperclipai"
   menu_item "8. Gas Town (orchestrator: gt runs many Claude Code/Codex agents in tmux; pinned release binaries)" "cmd:gt" "cmd:bd" "cmd:dolt"
   menu_item "9. Cline (CLI; terminal UI and headless runs; npm, pinned)" "cmd:cline|npm:cline"
-  echo "10. None (Default)"
+  menu_item "10. Google Antigravity CLI (agy; pinned release binary)" "cmd:agy|path:$HOME/.local/bin/agy"
+  echo "$EDITOR_NONE. None (Default)"
   echo "   Hermes Agent, OpenClaw and ZeroClaw are in the personal agents question below."
 }
 
@@ -605,9 +607,9 @@ gather_user_preferences() {
 
   # Code Editor and Coding Agent Selection
   menu_editors
-  echo -n "Enter your choice (1-10)(Default: 10) (multiple choices separated by commas): "
+  echo -n "Enter your choice (1-$EDITOR_NONE)(Default: $EDITOR_NONE) (multiple choices separated by commas): "
   read editor_choice
-  EDITOR_CHOICES=($(parse_choices "${editor_choice:-10}" 10))
+  EDITOR_CHOICES=($(parse_choices "${editor_choice:-$EDITOR_NONE}" "$EDITOR_NONE"))
 
   echo ""
 
@@ -887,8 +889,48 @@ install_personal_agents() {
   personal_agent_policy_note
 }
 
+# Google publishes the same native builds through its installer and Homebrew.
+# Install the binary directly so the dotfiles manage the shell PATH.
+ANTIGRAVITY_BUILD="1.5.30-6546581994995712"
+install_antigravity_cli() {
+  local bin="$HOME/.local/bin" platform archive sum tmp
+  if command -v agy &>/dev/null || [[ -x "$bin/agy" ]]; then
+    echo "Antigravity CLI is already installed."
+    return 0
+  fi
+  case "$(uname -m)" in
+    x86_64|amd64)
+      platform=linux-x64
+      archive=cli_linux_x64.tar.gz
+      sum=716f4af3c71492cb6b42a71bce39cce7f861c301f6919ba5348c295adb036060
+      ;;
+    aarch64|arm64)
+      platform=linux-arm
+      archive=cli_linux_arm64.tar.gz
+      sum=7e03cd5ba796e4ee2c961e3085a1fe6561e7bb554e5f27f4c7535171c33ed192
+      ;;
+    *) note_next_step "Antigravity CLI: see https://antigravity.google/docs/getting-started/?tab=cli for supported architectures"; return 1 ;;
+  esac
+  if is_dry_run; then
+    echo "  [dry-run] download Antigravity CLI ${ANTIGRAVITY_BUILD%%-*} ($archive), check pinned SHA-256, install agy to ~/.local/bin"
+    return 0
+  fi
+  tmp=$(mktemp -d) || { note_problem "Antigravity CLI: could not create a temporary directory"; return 1; }
+  if curl -fsSL "https://storage.googleapis.com/antigravity-public/antigravity-cli/$ANTIGRAVITY_BUILD/$platform/$archive" -o "$tmp/$archive" &&
+     echo "$sum  $tmp/$archive" | sha256sum --check --status - &&
+     tar -xzf "$tmp/$archive" -C "$tmp" antigravity &&
+     install -D -m 0755 "$tmp/antigravity" "$bin/agy"; then
+    echo "Installed Antigravity CLI ${ANTIGRAVITY_BUILD%%-*} to $bin."
+    rm -rf "$tmp"
+    return 0
+  fi
+  rm -rf "$tmp"
+  note_problem "Antigravity CLI: download, checksum verification or install failed"
+  return 1
+}
+
 install_editors_and_agents() {
-  if has_choice 10 "${EDITOR_CHOICES[@]}"; then
+  if has_choice "$EDITOR_NONE" "${EDITOR_CHOICES[@]}"; then
     echo "No code editor or agent selected. Skipping."
     return
   fi
@@ -921,6 +963,10 @@ install_editors_and_agents() {
       9)
         apt_install nodejs npm
         install_cline "$HOME/.local"
+        ;;
+      10)
+        install_antigravity_cli &&
+          note_next_step "Antigravity CLI: run 'agy' in a project to sign in. See https://antigravity.google/docs/getting-started/?tab=cli"
         ;;
       *) echo "Invalid choice: $choice" ;;
     esac

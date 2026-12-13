@@ -1070,17 +1070,17 @@ explain_setup_log() {
   tail -n 15 "$1"
 }
 if [[ "$OS" == Darwin ]]; then
-  # Answers: editors 9,10,11 plus None (12, dropped), every terminal but Warp plus
+  # Answers: editors 9,10,11,12 plus None (13, dropped), every terminal but Warp plus
   # None (9, dropped), all three
   # personal agents run locally, then defaults, Proton None (10), no settings
   # (so no machine-dependent screen-lock/FileVault prompts), secrets, sync.
-  MAC_ANSWERS='9,10,11,12\n2,3,4,5,6,7,8,9\n1,2,3\n1\n6\n7\n10\n10\nn\n13\n5\nn\ny\ny\n'
+  MAC_ANSWERS='9,10,11,12,13\n2,3,4,5,6,7,8,9\n1,2,3\n1\n6\n7\n10\n10\nn\n13\n5\nn\ny\ny\n'
   # The answers above need the Mullvad and secrets questions to be asked, so the
   # probes see an empty machine: on a Mac that has Mullvad or secrets set up, the
   # questions were skipped and every later answer landed one question early
   mkdir -p "$WORK/empty-machine"
   empty_machine() {
-    SETUP_BREW_PREFIX="" SETUP_APP_DIRS="$WORK/empty-machine" SECRETS_DIR="$WORK/empty-machine/secrets" "$@"
+    HOME="$WORK/empty-machine" SETUP_BREW_PREFIX="" SETUP_APP_DIRS="$WORK/empty-machine" SECRETS_DIR="$WORK/empty-machine/secrets" "$@"
   }
   # A Homebrew with nothing installed, and a PATH without the runner's tools, so the
   # log is the same on a fresh CI runner and on a Mac that has these apps already.
@@ -1117,6 +1117,8 @@ FAKE
     cask_on_its_way "$log" cmux || why+=("cmux neither queued nor installed")
     grep -q "brew install zellij$" "$log" || why+=("no Zellij install")
     grep -q "cline@" "$log" || why+=("no Cline install")
+    cask_on_its_way "$log" antigravity-cli || why+=("Antigravity CLI neither queued nor installed")
+    grep -Fq 'Enter your choice (1-13)(Default: 13)' "$log" || why+=("incorrect coding menu range")
     ! grep -qE "^Queued warp |--cask.* warp( |$)" "$log" || why+=("Warp installed without being picked")
     cask_on_its_way "$log" hermes-desktop || why+=("Hermes Desktop neither queued nor installed")
     grep -q "brew install hermes-agent$" "$log" || why+=("no Hermes Agent install")
@@ -1138,6 +1140,7 @@ FAKE
       no_invalid_choice "$WORK/mac-nobrew.log" &&
       grep -q "Would install Homebrew" "$WORK/mac-nobrew.log" &&
       ! grep -qs "Homebrew/install" "$WORK/curl.log" &&
+      grep -q '\[dry-run\] brew install --cask antigravity-cli$' "$WORK/mac-nobrew.log" &&
       grep -q '\[dry-run\] brew install --cask wave$' "$WORK/mac-nobrew.log" &&
       grep -q '\[dry-run\] brew install fzf$' "$WORK/mac-nobrew.log" &&
       grep -q '\[dry-run\] brew install fzf-tab$' "$WORK/mac-nobrew.log" &&
@@ -1151,11 +1154,12 @@ FAKE
   check "macOS setup dry run without Homebrew: never fetches or runs its installer" mac_dry_no_brew
 fi
 linux_dry() {
-  # Answers: editors 7,8,9 plus None (10, dropped), every terminal but Warp plus None
+  # Answers: editors 7,8,9,10 plus None (11, dropped), every terminal but Warp plus None
   # (8, dropped), all three personal agents as a server, defaults, no hardening, zsh yes
   # (must still be offered), secrets, sync
-  printf '7,8,9,10\n2,3,4,5,6,7,8\n1,2,3\n3\n6\n3\n13\nn\ny\ny\ny\n' | env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP SHELL=/bin/bash DRY_RUN=1 bash "$REPO/linux/initial_linux_setup.sh" > "$WORK/linux.log" 2>&1 &&
+  printf '7,8,9,10,11\n2,3,4,5,6,7,8\n1,2,3\n3\n6\n3\n13\nn\ny\ny\ny\n' | env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP HOME="$WORK/linux-home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" SHELL=/bin/bash DRY_RUN=1 bash "$REPO/linux/initial_linux_setup.sh" > "$WORK/linux.log" 2>&1 &&
     no_prompts_after "$WORK/linux.log" && no_invalid_choice "$WORK/linux.log" &&
+    grep -Fq 'Enter your choice (1-11)(Default: 11)' "$WORK/linux.log" &&
     grep -q "paperclipai@" "$WORK/linux.log" && grep -q "gt 1.2.1, bd 1.0.4" "$WORK/linux.log" &&
     grep -q "herdr.dev/install.sh" "$WORK/linux.log" && grep -q "ghostty.org" "$WORK/linux.log" &&
     grep -q 'Wave Terminal is a desktop app and desktop apps are off' "$WORK/linux.log" &&
@@ -1166,6 +1170,7 @@ linux_dry() {
     ! grep -qE 'apt-get install .* (kitty|alacritty|ghostty)$' "$WORK/linux.log" &&
     grep -q 'download Zellij 0\.46\.1 (zellij-.*-unknown-linux-musl\.tar\.gz), check pinned SHA-256' "$WORK/linux.log" &&
     grep -q "cline@" "$WORK/linux.log" &&
+    grep -q 'download Antigravity CLI .* (cli_linux_.*\.tar\.gz), check pinned SHA-256, install agy to ~/.local/bin' "$WORK/linux.log" &&
     grep -q "Hermes (server)" "$WORK/linux.log" &&
     grep -q "OPENCLAW_VERSION=2026.11.6 OPENCLAW_NO_ONBOARD=1 OPENCLAW_NO_PROMPT=1" "$WORK/linux.log" &&
     grep -q "ZeroClaw 0.9.0" "$WORK/linux.log" && grep -q "enable-linger" "$WORK/linux.log" &&
@@ -1253,7 +1258,7 @@ fake_machine() {
   rm -rf "$d"
   mkdir -p "$d/brew/Cellar" "$d/brew/Caskroom/keepassxc" "$d/brew/opt/exiftool" "$d/brew/opt/mat2" \
     "$d/apps/Cursor.app" "$d/apps/Microsoft Word.app" "$d/apps/Mullvad VPN.app" \
-    "$d/npm/orcastrator" "$d/flatpak/com.bitwarden.desktop" "$d/bin" "$d/home" \
+    "$d/npm/orcastrator" "$d/brew/Caskroom/antigravity-cli" "$d/flatpak/com.bitwarden.desktop" "$d/bin" "$d/home" \
     "$d/brew/Caskroom/wave" "$d/apps/Hermes.app" "$d/npm/cline" "$d/home/.local/bin" \
     "$d/brew/Caskroom/kitty" "$d/apps/iTerm.app" "$d/brew/opt/zellij"
   echo '{}' > "$d/npm/orcastrator/package.json"
@@ -1261,6 +1266,7 @@ fake_machine() {
   # herdr where its Linux installer puts it (not on PATH); ZeroClaw's client only
   printf '#!/bin/sh\n' > "$d/home/.local/bin/herdr"
   printf '#!/bin/sh\n' > "$d/home/.local/bin/zellij"
+  printf '#!/bin/sh\n' > "$d/home/.local/bin/agy"
   printf '#!/bin/sh\n' > "$d/bin/zerocode"
   # dpkg-query knows two packages; gt is the only orchestrator binary present
   printf '#!/bin/sh\ncase "$3" in keepassxc|lynis|warp-terminal|alacritty) printf "install ok installed";; *) exit 1;; esac\n' > "$d/bin/dpkg-query"
@@ -1271,7 +1277,7 @@ fake_machine() {
   printf '#!/bin/sh\nexit 1\n' > "$d/bin/curl"
   printf '#!/bin/sh\nexit 0\n' > "$d/bin/brew"
   chmod +x "$d/bin/dpkg-query" "$d/bin/gt" "$d/bin/sudo" "$d/bin/curl" "$d/bin/brew" "$d/bin/zerocode" "$d/home/.local/bin/herdr" \
-    "$d/home/.local/bin/zellij"
+    "$d/home/.local/bin/zellij" "$d/home/.local/bin/agy"
   echo "$d"
 }
 # on_fake DIR COMMAND...: run with every probe pointed at the fake machine
@@ -1323,6 +1329,7 @@ mac_installed() {
     { echo "Office not partly marked"; return 1; }
   grep -q "8. Orca .*\[installed\]" <<< "$out" || { echo "Orca not marked"; return 1; }
   grep -q "11. Cline .*\[installed\]" <<< "$out" || { echo "Cline not marked"; return 1; }
+  grep -q '^12\. Google Antigravity CLI .*\[installed\]' <<< "$out" || { echo "Antigravity CLI not marked"; return 1; }
   ! grep -q "Hermes Agent (Nous Research, CLI)" <<< "$out" || { echo "Hermes still in the coding menu"; return 1; }
   grep -qx "1. Warp" <<< "$out" || { echo "Warp marked or missing"; return 1; }
   grep -qx "4. Wave Terminal (with fuzzy Tab completion for zsh)  \[partly installed; missing: fzf fzf-tab zsh-autosuggestions\]" <<< "$out" ||
@@ -1349,6 +1356,7 @@ linux_installed() {
   grep -q "  9. Lynis and rkhunter .*\[partly installed; missing: rkhunter\]" <<< "$out" || { echo "Lynis not partly marked"; return 1; }
   grep -q "8. Gas Town .*\[partly installed; missing: bd dolt\]" <<< "$out" || { echo "Gas Town not partly marked"; return 1; }
   grep -q "9. Cline .*\[installed\]" <<< "$out" || { echo "Cline not marked"; return 1; }
+  grep -q '^10\. Google Antigravity CLI .*\[installed\]' <<< "$out" || { echo "Antigravity CLI not marked"; return 1; }
   grep -q "^1\. Warp .*\[installed\]" <<< "$out" || { echo "Warp deb not marked"; return 1; }
   grep -q "^3\. herdr .*\[installed\]" <<< "$out" || { echo "herdr in ~/.local/bin not marked"; return 1; }
   grep -qE "^4\. Wave Terminal .*desktop only\)$" <<< "$out" || { echo "Wave marked or missing"; return 1; }

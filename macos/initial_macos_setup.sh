@@ -20,6 +20,7 @@ source "$REPO_ROOT/shared/setup/common.sh"
 ARCH=$(uname -m)
 
 # Global variables to store user preferences
+EDITOR_NONE=13
 EDITOR_CHOICES=()
 TERMINAL_CHOICES=()
 AI_CHOICES=()
@@ -253,7 +254,8 @@ menu_editors() {
   menu_item "9. Paperclip (orchestrator: a local web UI that runs teams of agents with budgets; npm)" "npm:paperclipai"
   menu_item "10. Gas Town (orchestrator: gt runs many Claude Code/Codex agents in tmux; Homebrew)" "formula:gastown"
   menu_item "11. Cline (CLI; terminal UI and headless runs; npm, pinned)" "cmd:cline|npm:cline"
-  echo "12. None (Default)"
+  menu_item "12. Google Antigravity CLI (agy; Homebrew)" "cmd:agy|cask:antigravity-cli|path:$HOME/.local/bin/agy"
+  echo "$EDITOR_NONE. None (Default)"
   echo "   Hermes Agent, OpenClaw and ZeroClaw are in the personal agents question below."
 }
 
@@ -382,9 +384,9 @@ gather_user_preferences() {
 
   # Code Editor and Coding Agent Selection
   menu_editors
-  echo -n "Enter your choice (1-12)(Default: 12) (multiple choices separated by commas): "
+  echo -n "Enter your choice (1-$EDITOR_NONE)(Default: $EDITOR_NONE) (multiple choices separated by commas): "
   read editor_choice
-  EDITOR_CHOICES=($(parse_choices "${editor_choice:-12}" 12))
+  EDITOR_CHOICES=($(parse_choices "${editor_choice:-$EDITOR_NONE}" "$EDITOR_NONE"))
 
   echo ""
 
@@ -634,7 +636,7 @@ install_cloud_drives() {
 install_gui_apps() {
   echo "Installing selected GUI applications..."
 
-  if has_choice 12 "${EDITOR_CHOICES[@]}"; then
+  if has_choice "$EDITOR_NONE" "${EDITOR_CHOICES[@]}"; then
     echo "No code editor or agent selected. Skipping."
   else
     for choice in "${EDITOR_CHOICES[@]}"; do
@@ -669,6 +671,14 @@ install_gui_apps() {
         11)
           install_formula node
           install_cline
+          ;;
+        12)
+          if [[ -x "$HOME/.local/bin/agy" ]]; then
+            echo "Antigravity CLI is already installed ($HOME/.local/bin/agy)."
+          else
+            install_cli agy antigravity-cli --cask
+          fi
+          note_next_step "Antigravity CLI: run 'agy' in a project to sign in. See https://antigravity.google/docs/getting-started/?tab=cli"
           ;;
         *) echo "Invalid choice: $choice" ;;
       esac
