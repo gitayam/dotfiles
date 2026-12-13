@@ -15,13 +15,162 @@ import re
 import stat
 
 REPO = Path(__file__).resolve().parents[1]
-NAMES = ['zf-claude','zf-server1','zf-server2','zf-z1','zf-z2','zf-local','zf-zq','zf-orca','zf-status','zf-decide',
+NAMES = ['zf-claude','zf-server1','zf-server2','zf-z1','zf-z2','zf-local','zf-qwen','zf-zq','zf-orca','zf-status','zf-decide',
          'zf-paperclip','hermes-zenithflow']
 SLOTS = ['vision','compression','approval','review','mcp','title_generation',
          'memory_query_rewrite','tts_audio_tags','voice_chat','triage_specifier',
          'kanban_decomposer','profile_describer','goal_judge','group_router','curator',
          'monitor','background_review','moa_reference','moa_aggregator']
 COMPANY_ROLES = {'zf-planner','zf-developer','zf-reviewer'}
+# The model the work Mac's llama-server serves on the local route: (route name, served alias).
+# Qwen 4 replaced Gemma on 2026-12-10 (owner's decision; ai-policy allows Qwen only on a
+# self-hosted endpoint for ZenithFlow). Gemma stays selectable for a rollback.
+LOCAL_MODELS = {'qwen':('Work Mac Qwen','qwen4-35b-a3b'),'gemma':('Work Mac Gemma','gemma-4-26b-a4b')}
+# zf-qwen can start the local model in another harness. Each gets its own home under
+# <workspace>/.workstation/harness, written here, so no personal provider, key, session or
+# plugin loads, and its telemetry, update checks and remote features are off.
+DSH='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
+
+
+def harness_files(route,state):
+    """{path: text} for the OpenCode and Mistral Vibe homes that zf-qwen uses."""
+    base=state/'harness'
+    model,url,context=route['model'],route['url'],route['context']
+    output=min(32768,context//4)
+    opencode={'$schema':'https://opencode.ai/config.json','model':f'local/{model}','small_model':f'local/{model}',
+              'enabled_providers':['local'],'share':'disabled','autoupdate':False,
+              'provider':{'local':{'npm':'@ai-sdk/openai-compatible','name':route['name'],
+                  'options':{'baseURL':url,'apiKey':'selfhosted'},
+                  'models':{model:{'name':f"{model} ({route['name']})",
+                                   # input + output fit the window: it compacts near 82K instead of 111K.
+                                   'limit':{'context':context,'input':context-output,'output':output},
+                                   'tool_call':True,'attachment':True,'reasoning':True,
+                                   # ctrl+t or -m local/<model>#off. llama.cpp's Qwen 4 template accepts
+                                   # none/low/high/xhigh; medium and max are refused with HTTP 400.
+                                   'variants':{level:{'reasoningEffort':'none' if level=='off' else level}
+                                               for level in ['off','low','high','xhigh']}}}}},
+              'websearch':False,'compaction':{'auto':True,'buffer':'15%'},
+              # OpenCode 2.4.6 allows everything by default, so it never asked. --yolo (--auto) approves asks.
+              'permission':{'bash':'ask','external_directory':'ask','webfetch':'ask','websearch':'deny'}}
+    q=json.dumps
+    # Each harness tells the model what it is: Vibe's own prompt otherwise says "Mistral".
+    identity=(f"You are {model}, an open-weight model served by llama.cpp on this Mac at {url} "
+              f"({route['name']}). You are not a Mistral, DeepSeek, OpenAI or Anthropic model, and "
+              "nothing in this session is sent to them.")
+    vibe=(f"""# Written by setup_work_hermes.py for zf-qwen: the work Mac's local model only.
+# Telemetry, update checks, experiments, remote plugins and Mistral connectors are off.
+active_model = "local"
+allowed_models = [{q(model)}]
+enable_builtin_models = false
+enable_telemetry = false
+enable_update_checks = false
+enable_auto_update = false
+enable_notifications = false
+experimental_enable_mistral_mcp_connector = false
+experimental_enable_remote_plugins = false
+experimental_enable_registry_skills = false
+experimental_shared_app_server = false
+# Fewer tools in every prompt (11,570 -> 9,262 tokens measured on the first request).
+enable_subagents = false
+enable_background_processes = false
+disabled_tools = ["cron", "create_goal", "get_goal", "update_goal"]
+
+[experiments]
+enable = false
+
+[utility_models]
+title = "local"
+smart_approve = "local"
+prompt_suggestion = "local"
+
+[[providers]]
+name = "workmac"
+api_base = {q(url)}
+api_key_env_var = "ZF_LOCAL_API_KEY"
+api_style = "openai"
+backend = "generic"
+
+[[models]]
+name = {q(model)}
+provider = "workmac"
+alias = "local"
+display_name = {q(route['name'])}
+# Without declared levels Vibe sends nothing for "off" and the server thinks at "high".
+thinking_levels = ["off", "low", "high", "xhigh"]
+thinking = "high"
+# Qwen 4's model card, thinking mode.
+temperature = 1.0
+top_p = 0.95
+max_context_length = {context}
+max_output_tokens = {output}
+supports_images = true
+""")
+    # Read as user-level instructions: OpenCode's global AGENTS.md, and $VIBE_HOME/AGENTS.md
+    # (Vibe's per-model prompt setting is honoured only from Mistral's experiment service).
+    def note(what,path,personal):
+        return (f"# Model and settings for this session\n\n{identity} This {what} session reads its "
+                f"settings from {path}; {personal} is not used.\n")
+    # DeepSeek Harness: one local provider; DeepSeek's API, account, session log, telemetry,
+    # web tools and plugin manager are disabled rows. Checked against 0.2.3-alpha.2.
+    off=['llm-deepseek','llm-deepseek-account','deepseek-account','deepseek-auth',
+         'deepseek-llm-api-extensions','session-log-deepseek','plugin-package-inventory-deepseek',
+         'session-telemetry-otel','otel','tool-web','web','web-search-deepseek','web-deepseek-api',
+         'web-fetch-http','cli-account','upstream-skills','plugin-manager']
+    dsh=(f"""# Written by setup_work_hermes.py for zf-qwen (DeepSeek Harness 0.2.3-alpha.2): the work
+# Mac's local model only. The rows below are disabled, not left to environment variables:
+# DeepSeek's API, account and sign-in, the session log and plugin inventory sent with its
+# requests, OTel telemetry, web search and fetch, and the plugin manager (npm and CDNs).
+# `dsh plugin ... add` runs pnpm directly and is not covered: do not use it.
+- id: llm-pi-ai
+  config:
+    providers:
+      local:
+        displayName: {q(route['name'])}
+        api: openai-completions
+        baseURL: {q(url)}
+        apiKeyEnv: LOCAL_LLM_API_KEY
+        reasoning: high
+        compat:
+          supportsReasoningEffort: true
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+          supportsStore: false
+        models:
+          - id: {q(model)}
+            name: {q(route['name'])}
+            contextWindow: {context}
+            maxTokens: {output}
+            input: [text, image]
+            reasoningEfforts:
+              "off": none
+              low: low
+              high: high
+              xhigh: xhigh
+- id: agent-default-model
+  config:
+    provider: local
+    model: {q(model)}
+# The shipped headroom (65,536) suits DeepSeek's 1M routes and compacts at 32,768 tokens here;
+# this moves it to {context} - {output} - 8192.
+- id: compaction-basic
+  config:
+    headroomTokens: 8192
+    maxTokens: 16384
+"""+''.join(f'- id: {row}\n  disabled: true\n' for row in off))
+    return {base/'opencode/config/opencode/opencode.json':json.dumps(opencode,indent=2)+'\n',
+            base/'opencode/config/opencode/AGENTS.md':note('OpenCode',base/'opencode/config/opencode/opencode.json','~/.config/opencode'),
+            base/'vibe/config.toml':vibe,
+            base/'vibe/AGENTS.md':note('Mistral Vibe',base/'vibe/config.toml','~/.vibe'),
+            base/'dsh/local-only.patch.yml':dsh,
+            # zf-qwen --yolo: the default workspace-write preset stops asking; its file sandbox stays.
+            base/'dsh/no-approval.patch.yml':('# Written by setup_work_hermes.py for zf-qwen --yolo.\n'
+                '- id: permission\n  config:\n    presets:\n'
+                '      read-only:\n        sandbox: read-only\n        approval: ask\n'
+                '      workspace-write:\n        sandbox: workspace-write\n        approval: never\n'
+                '      danger-full-access:\n        sandbox: danger-full-access\n        approval: never\n'),
+            # The `acp` profile (Agent Client Protocol, for a terminal or editor client) pins its own route.
+            base/'dsh/local-only-acp.patch.yml':f'- id: acp\n  config:\n    provider: local\n    model: {q(model)}\n',
+            base/'dsh/local-only-web.patch.yml':(REPO/'shared/work-harness/dsh-local-only-web.patch.yml').read_text()}
 
 
 def role_max_turns(cfg):
@@ -141,10 +290,16 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
     provider = lambda key: {'1':'server1','2':'server2'}.get(key,key)
     if default not in {'local','1'} or routes[default]['context']<65536:
         raise ValueError('Hermes main routing requires an approved route with at least 64K context.')
+    # A fallback entry carries its own address and key: Hermes's fallback resolver builds the
+    # client from the entry and does not look the provider up under providers:, so an entry
+    # with only provider and model failed with "provider not configured" (seen 2026-12-03
+    # to 2026-12-10, while server1 was down; `hermes fallback check --live` reports it).
+    def route_entry(key):
+        return {'provider':provider(key),'model':routes[key]['model'],'base_url':routes[key]['url'],
+                'api_key':'selfhosted','api_mode':'chat_completions'}
     # Only these approved routes can carry a full Hermes session. z2 remains
     # available to bounded CLI tasks, but its 49,152-token window is too small.
-    fallback=[{'provider':provider(key),'model':routes[key]['model']}
-              for key in ['local','1'] if key!=default and routes[key]['context']>=65536]
+    fallback=[route_entry(key) for key in ['local','1'] if key!=default and routes[key]['context']>=65536]
     cfg['model'] = {'provider':provider(default),'default':routes[default]['model']}
     cfg['providers'] = {provider(key): {'name':provider(key),'base_url':r['url'],'api_key':'selfhosted',
         'api_mode':'chat_completions','model':r['model'],'request_timeout_seconds':120,
@@ -159,8 +314,7 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
     for slot in SLOTS:
         entry = dict(aux.get(slot,{}) if isinstance(aux.get(slot,{}),dict) else {})
         selected=auxiliary_models.get(slot,'local' if slot=='vision' else default)
-        slot_fallback=[{'provider':provider(key),'model':routes[key]['model']}
-                       for key in ['local','1'] if key!=selected and routes[key]['context']>=65536]
+        slot_fallback=[route_entry(key) for key in ['local','1'] if key!=selected and routes[key]['context']>=65536]
         entry.update({'provider':provider(selected),'model':routes[selected]['model'],
             'base_url':routes[selected]['url'],'api_key':'selfhosted',
             'api_mode':'chat_completions','fallback_chain':[] if slot=='vision' else slot_fallback})
@@ -182,8 +336,7 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
         raise ValueError('Delegation requires an approved full-context route.')
     delegation=cfg.setdefault('delegation',{})
     delegation.update({'provider':provider(delegation_model),'model':routes[delegation_model]['model'],
-        'fallback_providers':[{'provider':provider(k),'model':routes[k]['model']}
-            for k in ['local','1'] if k!=delegation_model and routes[k]['context']>=65536]})
+        'fallback_providers':[route_entry(k) for k in ['local','1'] if k!=delegation_model and routes[k]['context']>=65536]})
     for key,value in {'max_concurrent_children':3,'max_spawn_depth':1,'oneshot_max_children':6,
                       'max_iterations':12,'child_timeout_seconds':300,'worktree_isolation':True}.items():
         delegation.setdefault(key,value)
@@ -241,7 +394,7 @@ description: Run company coding work through approved local models or Enterprise
 ---
 
 Use absolute launchers under `{state}/bin` (desktop PATH is minimal):
-`zf-local` (Gemma on the work Mac), `zf-server1` (GLM), `zf-server2` (gpt-oss),
+`zf-local` or `zf-qwen` (Qwen 4 on the work Mac), `zf-server1` (GLM), `zf-server2` (gpt-oss),
 `zf-claude` (real Enterprise Claude Code), `zf-zq local|server1|server2 "prompt"`,
 `zf-status`, `zf-decide` (JSON on stdin), `zf-orca dispatch --agent claude`.
 Use `ZF_MODEL=1|2|local` to choose the Orca model; the Claude adapter is read-only.
@@ -315,7 +468,7 @@ Named boards keep current tasks under ~/.hermes/kanban/boards/<board>/kanban.db;
 the root kanban.db may be legacy. Inspect the intended board before counting
 workers, and keep input/dependency/ownership holds separate from model failover.
 AnyJev is advisory; keep uncertain work visible for review.
-Hermes automatically falls back between eligible local Gemma and server1 routes on
+Hermes automatically falls back between the eligible local model (Qwen 4) and server1 routes on
 provider failures; its delegated and text auxiliary calls have their own approved
 chains. Vision stays on the verified local multimodal route. server2 is not a main
 fallback. Use the real zf-claude CLI for Enterprise work, never its subscription
@@ -400,6 +553,9 @@ def main():
     p.add_argument('--paperclip-port',type=int,help='3100 on work Mac; 13100 for personal-Mac relay')
     p.add_argument('--default-model',choices=['local','1'],default='local')
     p.add_argument('--local-context',type=int,default=131072)
+    p.add_argument('--local-model',choices=sorted(LOCAL_MODELS),
+                   help='Model the local llama-server serves: qwen for a new setup, gemma to roll back. '
+                        'A refresh keeps the saved one unless this is given.')
     p.add_argument('--sleep-compensate',action='store_true',dest='sleep_compensate',
                    help='Record that this workstation wants sleep-aware run timers; the follow-up command is printed')
     p.add_argument('--apply',action='store_true')
@@ -414,8 +570,11 @@ def main():
             from urllib.parse import urlsplit
             setattr(a,attr,urlsplit(saved['routes'][key]['url']).port)
         a.local_context=saved['routes']['local']['context']
+        a.local_model=a.local_model or next((k for k,(_,m) in LOCAL_MODELS.items()
+                                             if m==saved['routes']['local'].get('model')),None)
         a.decide_port=urlsplit(saved['decide_url']).port
         a.paperclip_port=urlsplit(saved['paperclip_api_base']).port if saved.get('paperclip_api_base') else a.paperclip_port
+    a.local_model=a.local_model or 'qwen'
     if not a.hermes_home or not a.enterprise_org:
         p.error('--hermes-home and --enterprise-org are required unless --from-config is used')
     w=a.workspace.expanduser().resolve();state=w/'.workstation'
@@ -425,7 +584,7 @@ def main():
     hh=a.hermes_home.expanduser().resolve();home=Path.home()
     routes={key:dict(name=name,model=model,context=context,url=f'http://127.0.0.1:{port}/v1')
         for key,name,model,context,port in [
-          ('local','Work Mac Gemma','gemma-4-26b-a4b',a.local_context,a.local_port),
+          ('local',*LOCAL_MODELS[a.local_model],a.local_context,a.local_port),
           ('1','Server1 GLM','glm-5.3-flash',262144,a.z1_port),
           ('2','Server2 gpt-oss','openai/gpt-oss-120b',49152,a.z2_port)]}
     claude_dir=home/'.claude' if a.scope=='device' else state/'claude-enterprise'
@@ -439,7 +598,9 @@ def main():
          'paperclip':shutil.which('paperclipai') or str(home/'.local/bin/paperclipai'),
          'paperclip_api_base':paperclip_base,'paperclip_context':str(state/'paperclip-context.json'),
          'decide_url':f'http://127.0.0.1:{a.decide_port}',
-         'decide_key_file':str(state/'secrets/decide-api-key')}
+         'decide_key_file':str(state/'secrets/decide-api-key'),
+         'harnesses':{'opencode':shutil.which('opencode') or '/opt/homebrew/bin/opencode',
+                      'vibe':shutil.which('vibe') or str(home/'.local/bin/vibe'),'dsh':DSH}}
     for name in ['role_models','auxiliary_models','delegation_model','kanban_auto_decompose',
                  'kanban_max_in_progress','kanban_max_in_progress_per_profile','role_max_turns',
                  'kanban_sleep_compensate']:
@@ -447,6 +608,13 @@ def main():
     if a.sleep_compensate:cfg['kanban_sleep_compensate']=True
     _,auxiliary_models=model_policy(cfg)
     write(state/'config.json',json.dumps(cfg,indent=2)+'\n',a.apply)
+    for path,text in harness_files(routes['local'],state).items():
+        write(path,text,a.apply)
+    # zf-qwen --offline for DeepSeek Harness: its sandbox calls the `sandbox-exec` on PATH; this
+    # wrapper adds loopback-only network rules. Outside workspaces and /tmp: dsh lets commands write there.
+    write(home/'.local/libexec/zf-dsh-netshim/sandbox-exec',
+          (REPO/'shared/work-harness/dsh-sandbox-exec-netshim.sh').read_bytes(),a.apply,0o700)
+    link(state/'harness/opencode/config/opencode/plugins/ai-policy',REPO/'shared/opencode/plugins/ai-policy',a.apply)
     repair_paperclip_shim(Path(cfg['paperclip']),Path('/opt/homebrew/opt/node/bin/node'),a.apply)
     metadata=state/'paperclip.json'
     if metadata.exists():
@@ -508,10 +676,10 @@ def main():
     text=text.split(marker)[0].rstrip()+'\n\n'+marker+f'''
 Company workspace: {w}. Personal repositories: ~/Git. Read WORKSTATION.md and
 the selected repository's instructions before working. Approved inference:
-the Work Mac's local Gemma, organization z1/z2, and real Claude Code signed into
+the Work Mac's local {routes['local']['model']}, organization z1/z2, and real Claude Code signed into
 the company Enterprise organization. Use the company launchers in
 {state}/bin. Do not use personal cloud keys, subscription OAuth in Hermes,
-Pangolin, Alibaba/Qwen, Lumo, or unapproved model fallbacks for company work.
+Pangolin, Alibaba Cloud or hosted Qwen, Lumo, or unapproved model fallbacks for company work.
 AnyJev at loopback is advisory routing, never authority to close cards or merge.
 Retain memory and skill write approvals. Preserve dirty work; verify artifacts
 and tests independently. Do not send communications unless specifically asked.

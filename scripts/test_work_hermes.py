@@ -26,6 +26,9 @@ ROUTES={key:dict(name=key,url=f'http://127.0.0.1:{port}/v1',model=model,context=
           ('1',8001,'glm-5.3-flash',262144),('2',8002,'openai/gpt-oss-120b',49152)]}
 CFG=dict(routes=ROUTES,scope='workspace',workspace='/tmp/company',enterprise_org='test-org')
 PRIVATE='company/.workstation/config.json'
+# A fallback entry carries its own address and key (Hermes's fallback resolver does not read providers:).
+FB=lambda key:{'provider':{'1':'server1','2':'server2'}.get(key,key),'model':ROUTES[key]['model'],
+               'base_url':ROUTES[key]['url'],'api_key':'selfhosted','api_mode':'chat_completions'}
 ROOT='hermes/config.yaml'
 DECOMPOSE=[('absent',{}),('on',{'kanban_auto_decompose':True}),('off',{'kanban_auto_decompose':False})]
 
@@ -35,7 +38,7 @@ def private_config(root,**extra):
                 enterprise_org='test-org',routes=ROUTES,decide_url='http://127.0.0.1:8137',**extra)
 
 
-def planned_writes(script,root,private):
+def planned_writes(script,root,private,args=()):
     """Run a setup script's main() without --apply; return what it would write, by path under root."""
     source=root/'private.json';source.write_text(json.dumps(private));planned={}
     def record(path,content,apply,mode=0o600):
@@ -45,7 +48,7 @@ def planned_writes(script,root,private):
         safe_dump=lambda data,sort_keys=True:json.dumps(data,sort_keys=sort_keys))
     with patch.dict(sys.modules,{'yaml':serializer}),patch.object(Path,'home',return_value=root/'home'),\
          patch.object(setup.shutil,'which',return_value=None),patch.object(setup,'write',record),\
-         patch.object(desktop,'write',record),patch.object(sys,'argv',['setup','--from-config',str(source)]),\
+         patch.object(desktop,'write',record),patch.object(sys,'argv',['setup','--from-config',str(source),*args]),\
          redirect_stdout(io.StringIO()):
         script.main()
     return planned
@@ -80,6 +83,21 @@ class WorkRoutes(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'kanban_sleep_compensate must be true or false'):
                 model_policy(dict(routes=ROUTES, kanban_sleep_compensate=bad))
         model_policy(dict(routes=ROUTES, kanban_sleep_compensate=True))   # accepted
+
+    def test_local_model_switch_is_explicit_and_survives_a_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            local=lambda writes:json.loads(writes[PRIVATE])['routes']['local']
+            kept=planned_writes(setup,root,private_config(root))   # saved Gemma, no flag: kept
+            self.assertEqual(local(kept)['model'],'gemma-4-26b-a4b')
+            switched=planned_writes(setup,root,private_config(root),['--local-model','qwen'])
+            self.assertEqual((local(switched)['model'],local(switched)['name']),('qwen4-35b-a3b','Work Mac Qwen'))
+            self.assertEqual(local(switched)['url'],'http://127.0.0.1:8080/v1')
+            self.assertEqual(planned_writes(setup,root,json.loads(switched[PRIVATE])),switched)
+            back=planned_writes(setup,root,json.loads(switched[PRIVATE]),['--local-model','gemma'])
+            self.assertEqual(local(back)['model'],'gemma-4-26b-a4b')
+            self.assertIn('qwen4-35b-a3b',switched[ROOT].decode())
+        self.assertIn('zf-qwen',setup.NAMES)
 
     def test_decomposition_input_survives_a_refresh_and_changes_only_the_root_config(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -174,8 +192,11 @@ class WorkRoutes(unittest.TestCase):
 
     def test_new_and_legacy_cli_aliases_pin_every_claude_model_tier(self):
         cfg=dict(CFG,claude='/approved/claude')
-        for alias,key in [('zf-server1','1'),('zf-z1','1'),('zf-server2','2'),('zf-z2','2')]:
-            with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',[alias]),patch.object(ai.os,'execve',side_effect=RuntimeError('captured')) as run:
+        for alias,key in [('zf-server1','1'),('zf-z1','1'),('zf-server2','2'),('zf-z2','2'),('zf-local','local'),('zf-qwen','local')]:
+            # Not at a terminal, so zf-qwen keeps Claude Code without asking.
+            with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',[alias]),patch.object(ai.os,'execve',side_effect=RuntimeError('captured')) as run,\
+                 patch.object(ai.sys.stdin,'isatty',return_value=False),patch.dict(os.environ,{},clear=False):
+                os.environ.pop('ZF_HARNESS',None)
                 with self.assertRaisesRegex(RuntimeError,'captured'):ai.main()
             env=run.call_args.args[2]
             self.assertEqual(env['ANTHROPIC_BASE_URL'],ROUTES[key]['url'].removesuffix('/v1'))
@@ -186,6 +207,139 @@ class WorkRoutes(unittest.TestCase):
             with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',['zf-zq',route,'synthetic']),patch.object(ai,'request',return_value={'choices':[{'message':{'content':'ok'}}]}) as req,redirect_stdout(io.StringIO()):
                 self.assertEqual(ai.main(),0)
             self.assertEqual(req.call_args.args[1]['model'],ROUTES[key]['model'])
+
+    def test_harness_homes_point_only_at_the_local_route(self):
+        import tomllib
+        route=dict(ROUTES['local'],name='Work Mac Qwen',model='qwen4-35b-a3b')
+        files=setup.harness_files(route,Path('/w/.workstation'))
+        oc=json.loads(files[Path('/w/.workstation/harness/opencode/config/opencode/opencode.json')])
+        self.assertEqual((oc['model'],oc['small_model'],oc['enabled_providers']),('local/qwen4-35b-a3b','local/qwen4-35b-a3b',['local']))
+        self.assertEqual(list(oc['provider']),['local'])
+        self.assertEqual(oc['provider']['local']['options']['baseURL'],'http://127.0.0.1:8080/v1')
+        self.assertEqual((oc['share'],oc['autoupdate']),('disabled',False))
+        vibe=tomllib.loads(files[Path('/w/.workstation/harness/vibe/config.toml')])
+        self.assertEqual([p['api_base'] for p in vibe['providers']],['http://127.0.0.1:8080/v1'])
+        self.assertEqual((vibe['active_model'],vibe['allowed_models']),('local',['qwen4-35b-a3b']))
+        for flag in ['enable_telemetry','enable_update_checks','enable_auto_update','enable_builtin_models',
+                     'experimental_enable_remote_plugins','experimental_enable_mistral_mcp_connector']:
+            self.assertIs(vibe[flag],False,flag)
+        self.assertIs(vibe['experiments']['enable'],False)
+        self.assertEqual(set(vibe['utility_models'].values()),{'local'})
+        self.assertEqual(vibe['models'][0]['max_context_length'],131072)
+        # The model is told what it is and where the session's settings live.
+        self.assertIn('You are qwen4-35b-a3b',files[Path('/w/.workstation/harness/vibe/AGENTS.md')])
+        self.assertIn('/w/.workstation/harness/vibe/config.toml',files[Path('/w/.workstation/harness/vibe/AGENTS.md')])
+        self.assertIn('You are qwen4-35b-a3b',files[Path('/w/.workstation/harness/opencode/config/opencode/AGENTS.md')])
+        dsh=files[Path('/w/.workstation/harness/dsh/local-only.patch.yml')]
+        self.assertIn('baseURL: "http://127.0.0.1:8080/v1"',dsh)
+        self.assertIn('    model: "qwen4-35b-a3b"',dsh)
+        for row in ['session-telemetry-otel','otel','llm-deepseek','web-search-deepseek','plugin-manager','session-log-deepseek']:
+            self.assertIn(f'- id: {row}\n  disabled: true\n',dsh)
+        self.assertIn('desktop-product-telemetry',files[Path('/w/.workstation/harness/dsh/local-only-web.patch.yml')])
+        # Thinking levels the server accepts, and compaction sized for the window.
+        model=oc['provider']['local']['models']['qwen4-35b-a3b']
+        self.assertEqual(model['variants']['off'],{'reasoningEffort':'none'})
+        self.assertEqual(set(model['variants']),{'off','low','high','xhigh'})
+        self.assertEqual(model['limit']['input']+model['limit']['output'],131072)
+        self.assertEqual((vibe['models'][0]['thinking_levels'],vibe['models'][0]['temperature']),(['off','low','high','xhigh'],1.0))
+        self.assertNotIn('medium',dsh);self.assertIn('supportsReasoningEffort: true',dsh);self.assertIn('headroomTokens: 8192',dsh)
+        self.assertIn('provider: local',files[Path('/w/.workstation/harness/dsh/local-only-acp.patch.yml')])
+        self.assertEqual(oc['permission'],{'bash':'ask','external_directory':'ask','webfetch':'ask','websearch':'deny'})
+
+    def test_zf_qwen_harness_choice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);bins={}
+            for name in ['claude','opencode','vibe']:
+                bins[name]=root/'bin'/name;bins[name].parent.mkdir(exist_ok=True);bins[name].write_text('');bins[name].chmod(0o700)
+            for rel in ['opencode/config/opencode/opencode.json','vibe/config.toml','dsh/local-only.patch.yml','dsh/local-only-web.patch.yml']:
+                f=root/'company/.workstation/harness'/rel;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('x')
+            cfg=dict(CFG,workspace=str(root/'company'),claude=str(bins['claude']),
+                     harnesses={'opencode':str(bins['opencode']),'vibe':str(bins['vibe']),'dsh':str(root/'absent/dsh')})
+            def launch(argv,tty=False,answers=(),env=None):
+                # stdout is redirected first, so the isatty patch lands on the stream main() sees.
+                with redirect_stdout(io.StringIO()),patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',argv),\
+                     patch.object(ai.os,'execve',side_effect=RuntimeError('captured')) as run,\
+                     patch.object(ai.sys.stdin,'isatty',return_value=tty),patch.object(ai.sys.stdout,'isatty',return_value=tty),\
+                     patch('builtins.input',side_effect=list(answers)),\
+                     patch.dict(os.environ,{'OPENAI_API_KEY':'personal','VIBE_HOME':'/personal','OPENCODE_CONFIG':'/personal',**(env or {})}):
+                    os.environ.pop('ZF_HARNESS',None) if not env else None
+                    with self.assertRaisesRegex(RuntimeError,'captured'):ai.main()
+                return run.call_args.args
+            # A person at a terminal picks from the menu; Enter keeps Claude Code.
+            cmd,argv,env=launch(['zf-qwen'],tty=True,answers=['2'])
+            self.assertEqual((cmd,argv),(str(bins['opencode']),[str(bins['opencode']),'--standalone']))
+            self.assertEqual(env['XDG_CONFIG_HOME'],str(root/'company/.workstation/harness/opencode/config'))
+            self.assertNotIn('OPENAI_API_KEY',env);self.assertNotIn('OPENCODE_CONFIG',env)
+            cmd,argv,env=launch(['zf-qwen'],tty=True,answers=['nine','4'])
+            self.assertEqual(cmd,str(bins['vibe']))
+            self.assertEqual((env['VIBE_HOME'],env['ZF_LOCAL_API_KEY'],env['VIBE_TEST_DISABLE_KEYRING']),(str(root/'company/.workstation/harness/vibe'),'selfhosted','1'))
+            cmd,argv,env=launch(['zf-qwen'],tty=True,answers=[''])
+            self.assertEqual((cmd,env['ANTHROPIC_MODEL']),(str(bins['claude']),'gemma-4-26b-a4b'))
+            trim='--disallowedTools='+','.join(ai.LOCAL_CLAUDE_DISALLOWED)
+            self.assertEqual(argv,[str(bins['claude']),trim])
+            self.assertIn('WebSearch',trim);self.assertNotIn('Agent,',trim)
+            # Named on the command line or in ZF_HARNESS: no menu, arguments pass through.
+            cmd,argv,env=launch(['zf-qwen','--harness','oc','/some/repo'])
+            self.assertEqual(argv,[str(bins['opencode']),'--standalone','/some/repo'])
+            cmd,argv,env=launch(['zf-qwen','-p','fix it'],env={'ZF_HARNESS':'mistral-vibe'})
+            self.assertEqual(argv,[str(bins['vibe']),'-p','fix it'])
+            # Scripts and agents keep Claude Code; zf-local never asks.
+            cmd,argv,env=launch(['zf-qwen','-p','fix it'],tty=True)
+            self.assertEqual(argv,[str(bins['claude']),trim,'-p','fix it'])
+            cmd,argv,env=launch(['zf-local'],tty=True)
+            self.assertEqual(cmd,str(bins['claude']))
+            # DeepSeek Harness: the web page by default, headless when asked, its patches either way.
+            bins['dsh']=root/'bin/dsh';bins['dsh'].write_text('');cfg['harnesses']['dsh']=str(bins['dsh'])
+            home=root/'company/.workstation/harness/dsh'
+            cmd,argv,env=launch(['zf-qwen'],tty=True,answers=['3'])
+            self.assertEqual(argv,[str(bins['dsh']),'web','--patch',str(home/'local-only.patch.yml'),'--patch',str(home/'local-only-web.patch.yml')])
+            self.assertEqual((env['DSH_HOME'],env['LOCAL_LLM_API_KEY'],env['DSH_TELEMETRY_MODE']),(str(home),'selfhosted','DISABLED'))
+            cmd,argv,env=launch(['zf-qwen','--harness','deepseek','headless','fix it'])
+            self.assertEqual(argv,[str(bins['dsh']),'headless','--patch',str(home/'local-only.patch.yml'),'fix it'])
+            # --yolo: each harness's own no-prompt switch, wherever the flag sits, and the menu still asks which.
+            (home/'no-approval.patch.yml').write_text('x')
+            yolo={'claude':['--dangerously-skip-permissions',trim],'opencode':['--standalone','--auto'],'vibe':['--auto-approve'],
+                  'dsh':['web','--patch',str(home/'local-only.patch.yml'),'--patch',str(home/'local-only-web.patch.yml'),
+                         '--patch',str(home/'no-approval.patch.yml')]}
+            for choice,name in [('1','claude'),('2','opencode'),('3','dsh'),('4','vibe')]:
+                cmd,argv,env=launch(['zf-qwen','--yolo'],tty=True,answers=[choice])
+                self.assertEqual(argv,[str(bins[name]),*yolo[name]],name)
+            cmd,argv,env=launch(['zf-qwen','--harness','opencode','run','fix it','--yolo'])
+            self.assertEqual(argv,[str(bins['opencode']),'--standalone','run','--auto','fix it'])
+            cmd,argv,env=launch(['zf-qwen','--dangerously-skip-permissions','--harness','dsh','headless','fix it'])
+            self.assertEqual(argv[-3:],['--patch',str(home/'no-approval.patch.yml'),'fix it'])
+            cmd,argv,env=launch(['zf-local','--yolo','-p','x'])
+            self.assertEqual(argv,[str(bins['claude']),'--dangerously-skip-permissions',trim,'-p','x'])
+            # The organization servers keep every tool.
+            cmd,argv,env=launch(['zf-server1','-p','x'])
+            self.assertEqual(argv,[str(bins['claude']),'-p','x'])
+            # DeepSeek Harness over Agent Client Protocol, for a terminal or editor client.
+            (home/'local-only-acp.patch.yml').write_text('x')
+            cmd,argv,env=launch(['zf-qwen','--harness','dsh','acp'])
+            self.assertEqual(argv,[str(bins['dsh']),'acp','--patch',str(home/'local-only.patch.yml'),'--patch',str(home/'local-only-acp.patch.yml')])
+            cmd,argv,env=launch(['zf-qwen','--harness','vibe','-p','--','--yolo'])   # after `--` it is text
+            self.assertEqual(argv,[str(bins['vibe']),'-p','--','--yolo'])
+            # --offline: Claude Code's own sandbox; OpenCode and Vibe wrapped whole; dsh's wrapper first on PATH.
+            cmd,argv,env=launch(['zf-qwen','--offline','--harness','claude','-p','x'])
+            self.assertEqual(argv[:2],[str(bins['claude']),trim])
+            settings=json.loads(argv[2].split('=',1)[1])
+            self.assertEqual(settings['sandbox']['network'],{'allowedDomains':[],'strictAllowlist':True})
+            self.assertIs(settings['sandbox']['allowUnsandboxedCommands'],False)
+            for name in ['opencode','vibe']:
+                cmd,argv,env=launch(['zf-qwen','--offline','--harness',name])
+                self.assertEqual((cmd,argv[:2],argv[3]),('/usr/bin/sandbox-exec',['sandbox-exec','-p'],str(bins[name])))
+                self.assertIn('(deny network-outbound)',argv[2])
+            shim=Path(tmp)/'home/.local/libexec/zf-dsh-netshim/sandbox-exec';shim.parent.mkdir(parents=True);shim.write_text('');shim.chmod(0o700)
+            with patch.object(ai,'DSH_NET_SHIM',shim.parent):
+                cmd,argv,env=launch(['zf-qwen','--offline','--harness','dsh','headless','x'])
+            self.assertEqual(cmd,str(bins['dsh']));self.assertTrue(env['PATH'].startswith(str(shim.parent)+':'))
+            cmd,argv,env=launch(['zf-qwen','--harness','vibe'])        # not asked for: unchanged
+            self.assertEqual(cmd,str(bins['vibe']))
+            cfg['harnesses']['dsh']=str(root/'absent/dsh')
+            for bad,message in [(['zf-qwen','--harness','dsh'],'not installed'),(['zf-qwen','--harness','gemini'],'Unknown harness'),
+                                (['zf-qwen','--harness'],'needs a name')]:
+                with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',bad):
+                    with self.assertRaisesRegex(ai.LauncherError,message):ai.main()
 
     def test_existing_tailscale_cli_is_opt_in_and_preserves_other_installations(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -268,9 +422,9 @@ class WorkRoutes(unittest.TestCase):
         self.assertEqual(cfg['model']['provider'],'server1')
         self.assertEqual(cfg['agent']['max_turns'],24)
         self.assertEqual(cfg['auxiliary']['title_generation']['provider'],'local')
-        self.assertEqual(cfg['auxiliary']['title_generation']['fallback_chain'],[{'provider':'server1','model':ROUTES['1']['model']}])
+        self.assertEqual(cfg['auxiliary']['title_generation']['fallback_chain'],[FB('1')])
         self.assertEqual(cfg['auxiliary']['review']['provider'],'server1')
-        self.assertEqual(cfg['auxiliary']['review']['fallback_chain'],[{'provider':'local','model':ROUTES['local']['model']}])
+        self.assertEqual(cfg['auxiliary']['review']['fallback_chain'],[FB('local')])
         self.assertEqual(cfg['auxiliary']['vision']['fallback_chain'],[])
         self.assertEqual(cfg['delegation']['provider'],'server1')
 
@@ -291,7 +445,7 @@ class WorkRoutes(unittest.TestCase):
         self.assertNotIn('code_execution',cfg['platform_toolsets']['cli'])
         self.assertTrue({'terminal','file','kanban','skills'}.issubset(cfg['platform_toolsets']['cli']))
         self.assertIn('code_execution',hermes_config({},ROUTES,Path('/tmp/company'))['platform_toolsets']['cli'])
-        self.assertEqual(cfg['fallback_providers'],[{'provider':'server1','model':'glm-5.3-flash'}])
+        self.assertEqual(cfg['fallback_providers'],[FB('1')])
         self.assertEqual(cfg['agent']['run_budget_seconds'],900)
         self.assertEqual(cfg['agent']['max_turns'],16)
         custom=worker_config({'agent':{'run_budget_seconds':300,'max_turns':8}},ROUTES,Path('/tmp/company'),'local')
@@ -450,10 +604,10 @@ class WorkRoutes(unittest.TestCase):
             'approvals':{'mode':'off','deny':['sentinel']}},ROUTES,Path('/tmp/company'),company_roles=True)
         self.assertEqual(cfg['model']['provider'],'local')
         self.assertEqual(cfg['delegation']['provider'],'server1')
-        expected=[{'provider':'server1','model':'glm-5.3-flash'}]
+        expected=[FB('1')]
         self.assertEqual(cfg['fallback_providers'],expected)
         self.assertNotIn('fallback_model',cfg)
-        self.assertEqual(cfg['delegation']['fallback_providers'],[{'provider':'local','model':ROUTES['local']['model']}])
+        self.assertEqual(cfg['delegation']['fallback_providers'],[FB('local')])
         for slot in SLOTS:
             self.assertEqual(cfg['auxiliary'][slot]['base_url'],ROUTES['local']['url'])
             self.assertEqual(cfg['auxiliary'][slot]['fallback_chain'],[] if slot=='vision' else expected)
@@ -467,7 +621,7 @@ class WorkRoutes(unittest.TestCase):
 
     def test_fallback_uses_other_approved_route_and_rejects_short_main_context(self):
         cfg=hermes_config({},ROUTES,Path('/tmp/company'),'1')
-        self.assertEqual(cfg['fallback_providers'],[{'provider':'local','model':'gemma-4-26b-a4b'}])
+        self.assertEqual(cfg['fallback_providers'],[FB('local')])
         self.assertEqual(cfg['auxiliary']['vision']['provider'],'local')
         self.assertEqual(cfg['auxiliary']['vision']['fallback_chain'],[])
         with self.assertRaises(ValueError):hermes_config({},ROUTES,Path('/tmp/company'),'2')

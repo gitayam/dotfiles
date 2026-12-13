@@ -119,8 +119,10 @@ generation, compression, vision) to another provider. Denied for ZenithFlow.
   `extra_hosts` and keep the TLS name.
 - Hermes refuses a main model with less than 64K context. The Gemma server runs a 64K
   window since 2026-11-17, so a profile can use it as its main model.
-- Alibaba-family local models (Qwen and fine-tunes named after it) are denied for
-  IrregularChat and ZenithFlow, wherever they run.
+- Alibaba-family models (Qwen and fine-tunes named after it) are denied for
+  IrregularChat wherever they run. ZenithFlow allows them only on a self-hosted endpoint
+  (since 2026-12-10: the work Mac's local Qwen 4); a request with no known endpoint is
+  denied. Alibaba Cloud stays denied for both.
 
 ## Mistral
 

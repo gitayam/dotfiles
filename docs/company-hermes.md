@@ -43,8 +43,9 @@ Refresh directly with `--from-config ~/zenithflow/.workstation/config.json --app
 
 | Launcher | Purpose |
 | --- | --- |
-| `hermes-zenithflow` | Company Hermes coordinator; local Gemma by default |
-| `zf-local` | Real Claude Code using the work Mac's local Gemma |
+| `hermes-zenithflow` | Company Hermes coordinator; the local model (Qwen 4) by default |
+| `zf-local` | Real Claude Code using the work Mac's local Qwen 4 |
+| `zf-qwen` | The local Qwen 4 in a harness you pick: at a terminal with no arguments it asks (Claude Code, OpenCode, DeepSeek Harness, Mistral Vibe; Enter keeps Claude Code). `--harness NAME` or `ZF_HARNESS` picks without asking; with arguments and no choice it is Claude Code, as scripts expect |
 | `zf-server1`, `zf-server2` | Real Claude Code on organization GLM / gpt-oss servers |
 | `zf-claude` | Real Claude Code using the company Enterprise login |
 | `zf-zq local\|1\|2 "prompt"` | Direct model request |
@@ -144,7 +145,11 @@ it requires a gateway restart. A live-work refusal means preserve the active
 turn/process and wait; do not force a restart. The installed login service and
 the currently running gateway are separate states: verify both after a safe
 restart. Native Desktop can use the existing gateway while that restart waits.
-Hermes uses an approved fallback chain between local Gemma and organization server1.
+Hermes uses an approved fallback chain between the local model (Qwen 4) and organization server1.
+Each fallback entry carries its own `base_url`, `api_key` and `api_mode`: Hermes's fallback
+resolver builds the client from the entry and does not read `providers:`, so entries with only
+provider and model failed with "Fallback to local failed: provider not configured" from at
+least December 3 to December 10, 2026. `hermes -p <role> fallback check --live` tests each entry.
 The selected primary is omitted from its own chain; routes below the 64K main
 context floor are excluded. server2 remains available for bounded CLI work. Text
 auxiliary and explicitly pinned delegated calls have their own approved chains;
@@ -290,7 +295,8 @@ The Claude hook checks both the exact endpoint and model tiers. It applies to
 the whole work-only device, and only company paths/remotes on the personal Mac.
 It is a workflow guard, not an operating-system egress firewall. The owner can
 still change settings or invoke other programs directly. Existing project
-Alibaba/Qwen and Lumo restrictions remain applicable.
+Alibaba and Lumo restrictions remain applicable: for ZenithFlow, Qwen only on a
+self-hosted endpoint and never through Alibaba Cloud (`shared/ai-policy/policy.json`).
 
 ### Cards that finish: what the board's own records show
 
@@ -634,8 +640,10 @@ lines a day.
 
 ## Local inference and AnyJev on Apple silicon
 
-Use a Metal-enabled `llama-server` bound to loopback and an official Gemma GGUF
-with its matching multimodal projector. Pin the model repository revision and
+Use a Metal-enabled `llama-server` bound to loopback and an official GGUF with its
+matching multimodal projector. Since December 10, 2026 the work Mac serves Qwen 4
+(below); the Gemma evidence that follows is the rollback, selected with
+`setup_work_hermes.py --local-model gemma` and the matching LaunchAgent arguments. Pin the model repository revision and
 verify both LFS SHA-256 hashes before starting it. Record actual per-slot context
 from `/props`: the total `--ctx-size` is divided across `--parallel` slots.
 The company workspace configuration must match that per-slot context.
@@ -649,6 +657,140 @@ Flash Attention, Metal offload and q8_0 K/V caches were enabled. A direct reques
 a Claude Code source edit, and Hermes coordinating AnyJev plus Claude Code all
 passed independent checks. This is one machine's acceptance evidence, not a
 general performance benchmark.
+
+Qwen 4 replaced Gemma on December 10, 2026, by the owner's decision: it runs on
+company hardware, so no data reaches Alibaba, and ai-policy allows it for ZenithFlow
+only on a self-hosted endpoint. The same Mac serves `ggml-org/Qwen4-35B-A3B-GGUF` at
+revision `a13293c9b6`, Q4_K_M weights, the Q8_0 projector and the Q4_0 multi-token
+prediction (MTP) draft, with llama.cpp 1.1.1 (build 12977, `1579b02545`). Arguments:
+`--alias qwen4-35b-a3b --ctx-size 262144 --parallel 2` (131,072 tokens per slot),
+`--spec-type draft-mtp --model-draft <mtp gguf>`, Flash Attention, q8_0 K/V caches,
+`--reasoning-format deepseek --reasoning-budget 16384` with a budget message, and the
+existing API key file. Measured that day: one stream decodes about 115-124 tokens/s
+with MTP (85 without), two at once about 75 each; prompts about 1,400-1,700 tokens/s;
+tool calls, vision and `/v1/messages` pass; the server holds about 33 GB resident
+with both 131,072-token slots. On the
+58-case repository benchmark (one attempt each, strict format) it passed 30, against
+19 for this Mac's Gemma and 31 for a gateway Gemma; 10 of 12 repository patches
+against Gemma's 2. Two answers thought past 20,000 tokens and hit the output cap,
+while every accepted answer thought for under about 15,000: hence the 16,384-token
+thinking budget. AnyJev runs on it with `DECIDE_MODEL_FAMILIES=gemma,qwen`.
+
+Server settings added on the evening of December 10, 2026, after a measured pass:
+
+- **`--chat-template-file`** loads Qwen 4's own template plus five lines that map the efforts
+  clients send and the template does not name: `medium`→`high`, `max`→`xhigh`,
+  `minimal`→`low`, `none`→`off`. Before, `medium`, `max` and `minimal` got HTTP 400 on both
+  APIs, for example Claude Code's `--effort medium`. The file is in the workstation at
+  `.workstation/llama/qwen4-chat-template.jinja`, copied in
+  `shared/work-harness/qwen4-chat-template-efforts.jinja`. Regenerate it from the model's
+  `/props` `chat_template` after a model update.
+- **`--temp 1.0 --top-k 20 --top-p 0.95 --min-p 0.0`**: the model card's thinking-mode values,
+  written out. Only min-p changed, from 0.05.
+- **`--load-mode mmap+mlock`** keeps the weights resident (about 37 GB). This build has no
+  `--mlock`, and passing it made the job crash-loop for a few minutes. Without the lock, a
+  session with two 75K-token prompts and the 8 GB prompt cache pushed the mapped weights
+  out (resident fell from 33 to 25 GB). Generation then ran at 38 tok/s and prefill at
+  4–450 tok/s until a restart.
+- **Not changed:** batch sizes. Fresh-prompt prefill measured 790–1,080 tok/s with the old
+  and the new flags alike, falling within each run as the Mac heated, so a
+  `--batch-size`/`--ubatch-size` comparison needs a cool, idle machine.
+- **Ruled out for this model and build:** `--cache-reuse` and `--context-shift` (off with a
+  vision projector), and `--swa-full` (no sliding-window layers).
+- **Prompt reuse.** A repeated prompt starts in 0.1–0.6 s. This hybrid model resumes only at
+  saved points (user-message starts and the prompt's end), so a client that changes its
+  system prompt rereads everything.
+- `launchctl bootstrap` can fail with error 5 while the old job is still unloading. Retry
+  rather than leave the job unloaded.
+
+`zf-qwen`'s other harnesses each get their own home under
+`<workspace>/.workstation/harness/`, written by `setup_work_hermes.py`, so no personal
+provider, key, session or plugin loads:
+
+- **OpenCode** runs `--standalone` (the shared background service carries the personal
+  configuration) with its own `XDG_*` folders, a config whose only provider is the local
+  route (`enabled_providers: ["local"]`, sharing and updates off, the models list not
+  fetched) and the ai-policy plugin linked in.
+- **Mistral Vibe** runs with `VIBE_HOME` set to its own folder: telemetry, update checks,
+  experiments, built-in models, remote plugins and the Mistral connectors are off, and
+  titles and approvals use the local model too.
+- **DeepSeek Harness** (the `dsh` command inside the app, 0.2.3-alpha.2, a developer preview)
+  runs with `DSH_HOME` set to its own folder and two patches. The patches give it one
+  provider, the local route. They disable DeepSeek's API, account and sign-in, the session
+  log and plugin inventory sent with its requests, OTel telemetry (to
+  `dsh-otel-collector.deepseeksvc.com`), web search and fetch, and the plugin manager (npm and
+  CDNs). The web patch also turns off product analytics and restates the `standard` agent
+  preset without the web and plugin tools; compare it with the shipped preset after an upgrade.
+  - No terminal UI ships. From the menu it serves its web page on `127.0.0.1:3080`, which needs
+    a token, and opens the browser. `zf-qwen --harness dsh headless "task"` runs one task.
+  - Do not use `dsh plugin ... add`, which runs pnpm against npm. Do not open DeepSeek
+    Harness.app from Finder: the app starts its own profile, updater and analytics, which the
+    patches do not cover.
+- **Telling the model what it is.** The launcher's isolated configs say which model the
+  session runs on. Without that, Vibe's own prompt led the local model to call itself
+  Mistral, read the personal `~/.vibe/config.toml` and guess "Mistral Large 4". The note sits
+  where each harness reads user-level instructions: OpenCode's global `AGENTS.md` and
+  `$VIBE_HOME/AGENTS.md`. DeepSeek Harness's persona already names the model.
+- **Environment.** The launcher drops `OPENAI_*`, `MISTRAL_*`, `DEEPSEEK_*`, `OPENCODE_*`,
+  `VIBE_*` and `DSH_*` from the environment first. It sets `VIBE_TEST_DISABLE_KEYRING=1` so
+  Vibe does not read provider keys from the macOS Keychain (service `ai.mistral.vibe`).
+- **`--yolo`** (or `--dangerously-skip-permissions`) anywhere before a literal `--` runs the chosen
+  harness without permission prompts, using each harness's own switch:
+  - Claude Code: `--dangerously-skip-permissions`. `zf-local`, `zf-server1`, `zf-server2` and
+    `zf-claude` accept it too.
+  - OpenCode: `--auto`. Explicit denies in its config still apply.
+  - Vibe: `--auto-approve`.
+  - DeepSeek Harness: a third patch, `no-approval.patch.yml`, that sets its default
+    `workspace-write` preset to `approval: never`. Its file sandbox stays.
+  - With no other arguments at a terminal, the menu still asks which harness, and says "with no
+    permission prompts".
+  - Checked on December 10, 2026: all four fixed the planted bug with `--yolo` and no tool
+    allowances. Without it, Claude Code `-p` was refused the edit and the test still failed.
+- **`--offline`** stops the agent's commands reaching anything beyond this Mac. By default they
+  can (`curl`, `git push`): the settings above govern each harness's own traffic, not its shell.
+  Each harness keeps its own approval prompts and file confinement:
+  - Claude Code: its built-in sandbox through `--settings`, with an empty strict allowlist (it
+    holds under `--dangerously-skip-permissions`), no unsandboxed retry, and WebFetch and
+    WebSearch denied.
+  - OpenCode and Vibe: the whole harness under `sandbox-exec` with a loopback-only profile.
+    That profile also refuses Unix sockets (so no DNS), LaunchServices and Apple Events, so
+    `open URL` cannot hand a URL to the browser.
+  - DeepSeek Harness: its sandbox calls the `sandbox-exec` on its PATH, so a wrapper in
+    `~/.local/libexec/zf-dsh-netshim/` adds the same network rules to dsh's own file-write
+    profile. Recheck after a dsh update: if dsh calls `/usr/bin/sandbox-exec` directly, the
+    wrapper stops applying.
+  - Breaks inside the session: package installs, `git fetch/push`, web tools and Docker.
+    Loopback servers keep working.
+  - macOS profiles cannot list hosts (`host must be * or localhost`), so an allowlist would need
+    a proxy. Claude Code's sandbox has one (`allowedDomains`).
+  - Proved on December 10, 2026: in all four harnesses, the agent's curl to example.com and
+    1.1.1.1 was refused, the planted bug was still fixed, and no non-loopback socket appeared.
+- **OpenCode now asks** before shell commands, writes outside the project and web fetches
+  (`permission` in its config). Before, its defaults allowed everything. `--yolo` approves
+  asks.
+- **Thinking levels that work.** llama.cpp's Qwen 4 template accepts `none`, `low`, `high` and
+  `xhigh`; `medium`, `minimal` and `max` get HTTP 400.
+  - Vibe declares `thinking_levels`; without them, `off` sent nothing and the server thought at
+    `high`.
+  - OpenCode has `variants` (ctrl+t, or `-m local/<model>#off`).
+  - DeepSeek Harness declares `reasoningEfforts`.
+  - Measured on a question that needs thought, tokens generated with thinking off against high:
+    Vibe 131 against 897, OpenCode 3 against 1,083.
+- **Smaller prompts.**
+  - OpenCode: `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`, since the personal `~/.claude/skills`
+    loaded despite the XDG homes. 11,896 to 5,148 tokens.
+  - Vibe: no subagents, background processes, cron or goal tools. 11,570 to 9,262 tokens.
+  - Claude Code on the local route: `--disallowedTools` for 13 tools it cannot use there.
+    19,931 to 8,828 tokens; it keeps Bash, Read, Edit, Write, Task, TaskStop, Skill and WebFetch.
+- **Compaction sized for 131,072 tokens.** OpenCode `limit.input` leaves room for output.
+  DeepSeek Harness's shipped headroom compacted at 32,768; it now compacts at 90,112.
+- **DeepSeek Harness over ACP.** `zf-qwen --harness dsh acp` speaks Agent Client Protocol on
+  stdio for a terminal or editor client, for example `acpx` (not installed).
+
+Checked on December 10, 2026 with OpenCode 2.4.6, Vibe 3.2.2 and DeepSeek Harness 0.2.3-alpha.2: each fixed a planted bug
+through `zf-qwen --harness ...` (test rerun independently, only the fixed file changed),
+and a once-a-second sample of the process tree's sockets showed only loopback. A
+short-lived connection between samples would not show; that is the limit of this check.
 
 AnyJev 0.3.0's training-free `Decider` can use the same llama-server through the
 tested native token-logprob adapter maintained in the private infrastructure
