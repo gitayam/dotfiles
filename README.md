@@ -17,6 +17,17 @@ Linux. [docs/terminals.md](docs/terminals.md) compares them and explains why oth
 left out. See the [Wave setup guide](docs/wave-terminal.md) for AI modes, encrypted keys,
 and widgets.
 
+Choose **Google Antigravity CLI** in the coding agents menu. macOS uses
+`brew install --cask antigravity-cli`. Debian/Ubuntu installs Google's native
+binary into `~/.local/bin/agy` after checking its SHA-256. Run `agy` in a project
+to sign in with a personal Google account or a Google Cloud project. The first run
+can offer to import existing Gemini CLI settings. [Antigravity setup](https://antigravity.google/docs/getting-started/?tab=cli) · [Migration guide](https://antigravity.google/docs/cli/gcli-migration/)
+
+Google moved free individual access and Google AI Pro and Ultra to `agy` on
+June 18, 2026. Gemini Code Assist Standard or Enterprise and legacy paid
+Gemini API or Vertex AI users can still install `gemini` separately via
+`npm install -g @google/gemini-cli`. [Google's transition announcement](https://developers.googleblog.com/en/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) · [Gemini CLI status](https://github.com/google-gemini/gemini-cli#gemini-cli)
+
 ## 📁 Directory Structure
 
 The repository is organized into the following top-level directories:
