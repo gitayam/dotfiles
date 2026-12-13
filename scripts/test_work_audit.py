@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from audit_work_paperclip import collect,digest,config_fingerprint,service_health,write_report,board_health,hermes_runtime,job_health,launcher_health,SERVICE_LABEL
+from audit_work_paperclip import collect,digest,config_fingerprint,service_health,write_report,board_health,hermes_runtime,job_health,launcher_health,route_health,SERVICE_LABEL
 from setup_work_monitor import monitor_plist,check_owned,install_scripts,MARKER,SCRIPTS
 
 OLD='a'*40;NEW='b'*40
@@ -221,6 +221,50 @@ class Audit(unittest.TestCase):
         self.job(agents,'ours.audit',['/usr/bin/python3',str(self.root/'lib/removed.py')])
         r=read();self.assertFalse(r['checks']['jobs_run_installed_scripts'])
         self.assertEqual(r['jobs']['ours.audit'][0]['present'],False)
+    def test_a_route_that_serves_another_model_fails_and_one_that_does_not_answer_is_only_listed(self):
+        # 2026-12-11: server1's administrator swapped its model twice; cards for the old model fell back to the local one.
+        (self.root/'config.json').write_text(json.dumps({'routes':{
+            '1':{'name':'Server1','model':'glm-5.3-flash','url':'http://127.0.0.1:1/v1'},
+            '2':{'name':'Server2','model':'gpt-oss-120b','url':'http://127.0.0.1:2/v1'},
+            'local':{'name':'Local','model':'qwen-local','url':'http://127.0.0.1:3/v1'}}}))
+        served={'http://127.0.0.1:1/v1':['glm-5.3-flash'],'http://127.0.0.1:2/v1':['gpt-oss-120b']}
+        asked=[]
+        def fetch(url):
+            asked.append(url)
+            if url not in served:raise TimeoutError('the tunnel is off')
+            return served[url]
+        def read():return route_health(self.root,{'checks':{'earlier':True},'all_pass':True,'scope':'s'},fetch)
+        r=read()
+        self.assertTrue(r['checks']['routes_serve_configured_models']);self.assertTrue(r['all_pass'])
+        self.assertEqual(r['routes']['local'],{'name':'Local','expected':'qwen-local','served':None,'status':'unreachable','error':'TimeoutError'})
+        self.assertEqual(sorted(asked),['http://127.0.0.1:1/v1','http://127.0.0.1:2/v1','http://127.0.0.1:3/v1'])
+        served['http://127.0.0.1:1/v1']=['qwen4-35b']
+        r=read()
+        self.assertFalse(r['checks']['routes_serve_configured_models']);self.assertFalse(r['all_pass'])
+        self.assertEqual(r['routes']['1'],{'name':'Server1','expected':'glm-5.3-flash','served':['qwen4-35b'],'status':'serves another model'})
+        self.assertEqual(r['routes']['2']['status'],'serves the configured model')
+        # No routes configured: nothing to judge, no check added.
+        (self.root/'config.json').write_text(json.dumps({'routes':{}}))
+        r=read();self.assertNotIn('routes_serve_configured_models',r['checks']);self.assertNotIn('routes',r)
+    def test_the_route_check_lists_models_from_a_real_loopback_server_and_sends_no_secret(self):
+        import http.server,threading
+        seen=[]
+        class Models(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path,self.headers.get('Authorization')))
+                body=json.dumps({'object':'list','data':[{'id':'qwen4-35b'}]}).encode()
+                self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(body)
+            def log_message(self,*a):pass
+        server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Models);self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever,daemon=True).start();self.addCleanup(server.shutdown)
+        (self.root/'config.json').write_text(json.dumps({'routes':{'1':{'name':'Server1','model':'glm-5.3-flash','url':'http://127.0.0.1:%d/v1'%server.server_port}}}))
+        r=route_health(self.root,{'checks':{},'all_pass':True,'scope':'s'})
+        self.assertEqual(r['routes']['1']['served'],['qwen4-35b']);self.assertFalse(r['checks']['routes_serve_configured_models'])
+        self.assertEqual(seen,[('/v1/models','Bearer selfhosted')])
+        # Only loopback: a route elsewhere is not fetched by the audit.
+        (self.root/'config.json').write_text(json.dumps({'routes':{'1':{'name':'Far','model':'m','url':'http://192.0.2.1/v1'}}}))
+        r=route_health(self.root,{'checks':{},'all_pass':True,'scope':'s'})
+        self.assertEqual(r['routes']['1']['status'],'unreachable');self.assertEqual(len(seen),1)
     def test_a_service_launcher_that_names_one_installed_version_fails_before_the_upgrade_that_removes_it(self):
         agents=self.root/'LaunchAgents';agents.mkdir();shim=self.root/'bin/paperclipai'
         def read():return launcher_health({'checks':{'earlier':True},'all_pass':True,'scope':'s'},agents)

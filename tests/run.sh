@@ -361,6 +361,21 @@ if command -v sops >/dev/null && command -v age-keygen >/dev/null; then
     ! d2 get ai API_TOKEN >/dev/null 2>&1                      # and not after removal
   }
   check "secret: add-device grants, remove-device revokes" secret_devices
+  secret_pq_device() {
+    ! d1 add-device badpq "age1pq1short" >/dev/null 2>&1 || return 1
+    local pqk="$SEC/h3-key.txt"
+    if age-keygen -pq -o "$pqk" >/dev/null 2>&1; then
+      local p3; p3=$(age-keygen -y "$pqk" 2>/dev/null) || return 1
+      d3() { HOME="$SEC/h3" SECRETS_DIR="$SEC/store" SECRET_KEY_BACKEND=file SECRET_KEY_FILE="$pqk" "$REPO/shared/bin/secret" "$@"; }
+      mkdir -p "$SEC/h3"
+      d3 get ai API_TOKEN >/dev/null 2>&1 && return 1
+      d1 add-device h3 "$p3" >/dev/null || return 1
+      [[ "$(d3 get ai API_TOKEN)" == "abc def" ]] || return 1
+      d1 remove-device h3 >/dev/null || return 1
+      ! d3 get ai API_TOKEN >/dev/null 2>&1
+    fi
+  }
+  check "secret: add-device accepts post-quantum age keys and rejects truncated ones" secret_pq_device
   secret_set_needs_decrypt() {
     local before; before=$(d1 list ai | tr '\n' ' ')
     printf 'x\n' | d2 set ai OTHER >/dev/null 2>&1 && return 1   # h2 is no longer a recipient

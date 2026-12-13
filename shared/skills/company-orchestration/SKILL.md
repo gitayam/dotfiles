@@ -29,11 +29,17 @@ For ongoing service/board checks, use `scripts/audit_work_paperclip.py --health 
 The enrolled work Mac can install `scripts/setup_work_monitor.py --apply` after
 reviewing its dry run. This read-only LaunchAgent checks every five minutes and
 writes `.workstation/monitor/paperclip-latest.json`; check its timestamp and
-`fresh_until` before trusting it. It never calls models, dispatches or recovers
-tasks, changes inference routes or restarts the gateway/Paperclip. A green
-status is not proof of work: the audit's `service_runtime_present` fails when
-the Paperclip service runs on a program file an upgrade removed (it still
-answers its health endpoint and can start nothing). `scripts/heal_work_stack.py`
+`fresh_until` before trusting it. It never calls models (it only lists each
+route's), dispatches or recovers tasks, changes inference routes or restarts the
+gateway/Paperclip. A green status is not proof of work: the audit's
+`service_runtime_present` fails when the Paperclip service runs on a program
+file an upgrade removed (it still answers its health endpoint and can start
+nothing), and `routes_serve_configured_models` fails when a model server answers
+with a model other than the configured one. A shared server's model was swapped
+twice in one evening; every card set to the old model fell back to the local
+model without a warning. Read the snapshot's `routes` before a wave and while it
+runs, and pin queued cards to what the route now serves with `kanban set-model`
+(never a running card). `scripts/heal_work_stack.py`
 reports that and a stale computer-use driver link; `scripts/setup_work_heal.py
 --apply` installs a separate job that repairs those two, restarting Paperclip
 only with no run live in any company and at most once in thirty minutes. Read
