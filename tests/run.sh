@@ -104,8 +104,32 @@ if command -v node >/dev/null; then
     env ORCA_PACKAGE_DIR="$OL" node "$REPO/shared/bin/orca-lanes" agents
   rm -rf "$OL"
   if [[ "$(npm ls -g --depth=0 --json orcastrator 2>/dev/null)" == *'"version": "0.2.25"'* ]]; then
-    expect "orca-lanes registers the extra harnesses" 'alibaba.*claude-edit.*deepseek.*dsh.*opencode.*vibe' \
+    expect "orca-lanes registers the extra harnesses" 'agy.*agy-edit.*alibaba.*claude-edit.*deepseek.*dsh.*opencode.*vibe' \
       bash -c "'$REPO/shared/bin/orca-lanes' agents 2>/dev/null | tr -d '\\n'"
+    orca_agy_stub() {
+      local d="$WORK/agy-stub"
+      mkdir -p "$d/bin" "$d/repo" "$d/home"
+      cat > "$d/bin/agy" <<'AGYEOF'
+#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--conversation" ]; then
+    printf '{"conversation_id":"11111111-1111-1111-1111-111111111111","status":"ERROR","response":"","error":"conversation \\"11111111-1111-1111-1111-111111111111\\" not found"}\n'
+    exit 0
+  fi
+done
+printf '{"event":"init","conversation_id":"11111111-1111-1111-1111-111111111111"}\n'
+printf '{"event":"result","result":{"conversation_id":"11111111-1111-1111-1111-111111111111","status":"SUCCESS","response":"stub-ok","usage":{"input_tokens":10,"output_tokens":2}}}\n'
+AGYEOF
+      chmod +x "$d/bin/agy"
+      local out lid rc
+      out=$(HOME="$d/home" ORCA_AGY_BINARY="$d/bin/agy" "$REPO/shared/bin/orca-lanes" dispatch --agent agy --cwd "$d/repo" "ping" 2>/dev/null) || return 1
+      grep -q '"status":"completed"' <<<"$out" && grep -q 'stub-ok' <<<"$out" || return 1
+      lid=$(printf '%s\n' "$out" | head -n 1 | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).laneId)")
+      out=$(HOME="$d/home" ORCA_AGY_BINARY="$d/bin/agy" "$REPO/shared/bin/orca-lanes" resume "$lid" "again" 2>&1)
+      rc=$?
+      [[ $rc -eq 4 ]] && grep -q 'continuity_unverified' <<<"$out"
+    }
+    check "orca-lanes agy: stream-json dispatch succeeds and exit-0 missing conversation fails continuity" orca_agy_stub
   fi
 fi
 

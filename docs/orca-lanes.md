@@ -18,6 +18,8 @@ orca-lanes kill lane_1234abcd
 |---|---|---|---|
 | `claude` | Orca's adapter, default permissions | No: Write lands in `permission_denials`, yet the lane reports `completed` | session id + transcript growth |
 | `claude-edit` | Claude Code, `--permission-mode acceptEdits` | Edit/Write; Bash denied | same as `claude` |
+| `agy` | Google Antigravity CLI, `agy --mode plan --output-format stream-json` | No (`plan` read-only mode) | `--conversation` + JSON `status` + `conversation_id` match |
+| `agy-edit` | Google Antigravity CLI, `agy --mode accept-edits --output-format stream-json` | Edit/Write in lane cwd | same as `agy` |
 | `codex` | Orca's app-server adapter | Yes | thread id |
 | `deepseek` | Claude Code on DeepSeek, through `cc-opencode` (OpenCode Go) or, with `ORCA_DEEPSEEK_ROUTE=api`, the DeepSeek API key from `secret` profile `deepseek` | Edit/Write; Bash denied | same as `claude` |
 | `alibaba` | Claude Code on Alibaba Model Studio (Singapore): pay-as-you-go (`DASHSCOPE_API_KEY`) or, with `ORCA_ALIBABA_PLAN=coding`, the Coding Plan (`DASHSCOPE_CODING_API_KEY`), both in `secret` profile `alibaba`. `--model` picks Qwen, DeepSeek, Kimi or GLM | Edit/Write; Bash denied | same as `claude` |
@@ -47,6 +49,13 @@ Read = "reply with the secret word in README.md"; write = "create `hello-<agent>
 | `alibaba` (pay-as-you-go, `qwen3.8-max`) | 19 s | 16 s, file correct | verified | `--model deepseek-v4-pro` and `--model kimi-k3` also wrote correct files (20 s, 18 s) |
 | `opencode` (`alibaba/qwen3.8-max`) | 9 s | 33 s, file correct | | key from `secret` profile `alibaba` for that run only |
 
+## Probe, 2026-12-16 (Orca 0.2.25, Antigravity CLI 1.5.30, Mac)
+
+| Agent | Read | Write | Resume | Notes |
+|---|---|---|---|---|
+| `agy` (`--mode plan`) | 30 s (`ALBATROSS`) | read-only | verified (`--conversation`) | `agy` exits 0 with `status:"ERROR"` on unknown conversation ids; adapter catches that explicitly as `continuity_unverified` |
+| `agy-edit` (`--mode accept-edits`) | | 8.5 s, file correct (`hi`) | same continuity path | check diff/tests independently (`semanticOutcome: unknown`) |
+
 Alibaba's pay-as-you-go key works only on the Singapore endpoint (`dashscope-intl`); the
 Beijing and US endpoints return 401. The Coding Plan (`sk-sp-` keys) has its own endpoint
 and a shorter model list (`qwen3.7-plus`, `qwen3.6-plus`, `qwen3.5-plus`, `kimi-k2.5`,
@@ -62,12 +71,18 @@ Zen `*-free` models may use prompts for training: public or throwaway code only.
 
 These lanes run on the operator's Mac with the operator's logins, guarded only
 by each harness's permission mode. Use them for fan-out you supervise: research
-and read-only questions, a second opinion from another model family (Mistral,
-DeepSeek, OpenAI, Anthropic), and bounded edits in a scratch worktree. Hermes
-coding jobs go through the broker and the sandboxed worker on the coding guest,
-where each harness becomes a qualified lane with its own relay and credential
-(see `ai-coding-env/docs/swappable-coding-stack.md`). Don't point an
-`orca-lanes` lane at a production checkout, and never put secrets in a prompt.
+and read-only questions, a second opinion from another model family (Anthropic,
+Google Antigravity/`agy`, Mistral, DeepSeek, OpenAI), and bounded edits in a
+scratch worktree.
+
+### Direct harness control: Paperclip vs. Orca
+
+Both **Paperclip** and **Orca (`orca-lanes`)** can drive coding harnesses directly, for different jobs:
+
+- **Paperclip** is the durable issue/project/approval control plane. It ships native local CLI adapters for **Claude Code** (`claude_local`, legacy CLI engine), **Codex** (`codex_local`), **Gemini** (`gemini_local`), **OpenCode** (`opencode_local`), **Cursor** (`cursor_local`), **Kimi** (`kimi_local`), **Grok** (`grok_local`), **Pi** (`pi_local`), and **Hermes** (`hermes_local` / `hermes_gateway`). Google Antigravity (`agy acp`) also exposes an ACP stdio server. Use Paperclip when work needs tracked issues, dependency graphs, review gates, and isolated per-request worktrees.
+- **Orca (`orca-lanes`)** is the lightweight execution substrate for bounded parallel fan-out (`dispatch` / `inspect` / `resume` / `kill`) across `claude`, `claude-edit`, `agy`, `agy-edit`, `codex`, `cursor`, `vibe`, `opencode`, `deepseek`, `alibaba`, and `dsh` behind one `orca/v1` contract and `ai-policy` gate.
+
+Hermes coding jobs for community/board repositories go through the Hermes Kanban board (or the broker and sandboxed worker on the coding guest; see `ai-coding-env/docs/swappable-coding-stack.md`). Don't point an `orca-lanes` lane at a production checkout, and never put secrets in a prompt.
 
 The wrapper imports Orca's internal modules, so it refuses any orcastrator
 version other than the one it was qualified on (0.2.25). After an upgrade,
