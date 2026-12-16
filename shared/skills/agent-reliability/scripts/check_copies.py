@@ -18,7 +18,7 @@ import re
 import sys
 
 HARNESSES = {"claude": ".claude/skills", "agents": ".agents/skills", "codex": ".codex/skills",
-             "vibe": ".vibe/skills", "opencode": ".config/opencode/skills"}
+             "vibe": ".vibe/skills", "opencode": ".config/opencode/skills", "agy": ".gemini/config/skills"}
 SKIP = {"__pycache__", "logs", ".DS_Store", ".git"}
 LIMIT = 2_000_000
 
