@@ -6,6 +6,8 @@
 // no way to add another harness. This wrapper runs Orca's own lane CLI with a
 // registry that adds:
 //   claude-edit  Claude Code with --permission-mode acceptEdits
+//   agy          Google Antigravity CLI read-only (`agy --mode plan`)
+//   agy-edit     Google Antigravity CLI edits (`agy --mode accept-edits`)
 //   deepseek     Claude Code on DeepSeek (route: OpenCode Go, or the DeepSeek API)
 //   dsh          DeepSeek Harness headless (`dsh --profile headless --json`)
 //   alibaba      Claude Code on Alibaba Model Studio (Qwen, Kimi, GLM, DeepSeek)
@@ -17,7 +19,8 @@
 //
 // Usage: orca-lanes dispatch --agent vibe --cwd . "Fix the flaky store test"
 //        orca-lanes agents | inspect <laneId> | resume <laneId> <prompt> | kill <laneId>
-// Env:   ORCA_VIBE_AGENT (default accept-edits), ORCA_DEEPSEEK_ROUTE
+// Env:   ORCA_VIBE_AGENT (default accept-edits), ORCA_AGY_BINARY, ORCA_AGY_MODEL, ORCA_AGY_EFFORT,
+//        ORCA_DEEPSEEK_ROUTE
 //        (opencode-go | api; default opencode-go), ORCA_DEEPSEEK_MODEL
 //        (default per route: deepseek-flash or deepseek-v4.1-flash), ORCA_DSH_BINARY, ORCA_DSH_CREDENTIALS
 //        (secret | native), ORCA_ALIBABA_PLAN (payg | coding), ORCA_ALIBABA_MODEL,
@@ -463,6 +466,118 @@ class DshAdapter {
   }
 }
 
+// ------------------------------------------------- Google Antigravity CLI
+function agyBinary() {
+  return process.env.ORCA_AGY_BINARY || 'agy';
+}
+
+class AgyAdapter {
+  constructor(orca, { agent = 'agy', displayName = 'Google Antigravity CLI (plan / read-only)', mode = 'plan' } = {}) {
+    this.orca = orca;
+    this.agent = agent;
+    this.displayName = displayName;
+    this.mode = mode;
+    this.binary = agyBinary();
+    const base = orca.createProcessClaudeExec('/usr/bin/env');
+    this.exec = (req) => base({ ...req, args: [this.binary, ...req.args] });
+  }
+
+  capabilities() {
+    return {
+      v: 1, agent: this.agent, displayName: this.displayName, adapterVersion: 'orca-lanes-1',
+      capabilities: { resume: true, kill: POSIX, questions: false, continuityMethods: ['session-id-match'] },
+      caveats: [
+        { code: 'mode', note: this.mode === 'plan'
+          ? 'Runs --mode plan (read-only planning/inspection; file edits and shell writes are not auto-approved).'
+          : 'Runs --mode accept-edits (file edits accepted in the lane cwd; check the diff and tests yourself).' },
+        { code: 'zero_exit_errors', note: 'agy can exit 0 while reporting status:"ERROR" in JSON (for example on an unknown --conversation id); this adapter checks the JSON result status explicitly.' },
+      ],
+      declared: { binary: this.binary, mode: this.mode, promptDelivery: 'flag', outputFormat: 'stream-json' },
+    };
+  }
+
+  async turn({ sessionId, model, cwd, prompt, timeoutMs, onEvent }) {
+    const chosenModel = model || process.env.ORCA_AGY_MODEL;
+    const effort = process.env.ORCA_AGY_EFFORT;
+    const args = [
+      '--mode', this.mode,
+      '--output-format', 'stream-json',
+      ...(chosenModel ? ['--model', chosenModel] : []),
+      ...(effort ? ['--effort', effort] : []),
+      ...(sessionId ? ['--conversation', sessionId] : []),
+      ...(timeoutMs ? ['--print-timeout', `${Math.max(1, Math.ceil(timeoutMs / 1000))}s`] : []),
+      `-p=${prompt}`,
+    ];
+    const state = { sessionId: undefined, text: undefined, status: undefined, errors: [], input: 0, output: 0 };
+    const onLine = (raw, emit) => {
+      let event;
+      try { event = JSON.parse(raw); } catch { return; }
+      const convId = event.conversation_id ?? event.result?.conversation_id ?? event.step_update?.conversation_id;
+      if (convId && !state.sessionId) {
+        state.sessionId = convId;
+        emit({ event: 'progress', data: { phase: 'session_init', agentSessionId: convId } });
+      }
+      // Handle both stream-json envelopes ({event:"result", result:{...}}) and flat error JSON ({status:"ERROR", ...}).
+      const res = event.event === 'result' ? event.result : (event.status ? event : null);
+      if (res) {
+        if (res.conversation_id) state.sessionId = res.conversation_id;
+        state.status = res.status;
+        if (typeof res.response === 'string') state.text = res.response;
+        if (res.error) state.errors.push(String(res.error));
+        if (res.status && res.status !== 'SUCCESS' && !res.error) state.errors.push(`status ${res.status}`);
+        const u = res.usage;
+        if (u) {
+          state.input = u.input_tokens ?? u.inputTokens ?? state.input;
+          state.output = u.output_tokens ?? u.outputTokens ?? state.output;
+        }
+      }
+    };
+    const run = await runTurn(this.orca, this.exec, this.agent, { args, cwd, stdin: '', timeoutMs, onEvent, onLine });
+    return { ...run, state };
+  }
+
+  outcome(turn) {
+    const { state, exitCode, wallMs, stderr } = turn;
+    const base = { ...(state.sessionId ? { agentSessionId: state.sessionId } : {}),
+      ...(state.input || state.output ? { usage: { inputTokens: state.input, outputTokens: state.output } } : {}), timing: { wallMs } };
+    if (state.errors.length || exitCode !== 0 || (state.status && state.status !== 'SUCCESS')) {
+      return failed(this.agent, exitCode, state.errors.join('; ') || stderr.trim() || 'no result event', base);
+    }
+    if (state.text === undefined) throw new this.orca.AdapterError('adapter_error', `${this.agent} exited 0 without a result event; refusing to guess`);
+    return { status: 'completed', delivery: 'confirmed', nativeStatus: 'completed', semanticOutcome: 'unknown', result: { text: state.text }, ...base };
+  }
+
+  async dispatch(req) {
+    return this.outcome(await this.turn({ model: req.model, cwd: req.cwd, prompt: req.prompt, timeoutMs: req.timeoutMs, onEvent: req.onEvent }));
+  }
+
+  async resume(lane, prompt, opts = {}) {
+    const { ContinuityError } = this.orca;
+    const sessionId = lane.agentSessionId;
+    if (!sessionId) throw new ContinuityError(`lane has no bound ${this.agent} conversation id`, { remediation: 'Dispatch a new lane.' });
+    const turn = await this.turn({ sessionId, model: lane.model, cwd: lane.cwd, prompt, timeoutMs: opts.timeoutMs, onEvent: opts.onEvent });
+    const errText = `${turn.state.errors.join('; ')} ${turn.stderr}`.trim();
+    if (/not found/i.test(errText) && /conversation/i.test(errText)) {
+      throw new ContinuityError(`${this.agent} did not find conversation ${sessionId}`, {
+        detail: truncate(errText, FAILURE_CHARS), remediation: 'Dispatch a new lane.',
+      });
+    }
+    if (turn.state.sessionId && turn.state.sessionId !== sessionId) {
+      throw new ContinuityError(`${this.agent} answered from a different conversation than the lane is bound to`, {
+        detail: `expected ${sessionId}, saw ${turn.state.sessionId}`,
+      });
+    }
+    const outcome = this.outcome(turn);
+    return outcome.status === 'completed'
+      ? { ...outcome, continuity: { verified: true, method: 'session-id-match', detail: `result echoed conversation ${sessionId}` } }
+      : outcome;
+  }
+
+  async inspect(lane) {
+    return { nativeStatus: 'unknown', ...(lane.agentSessionId ? { agentSessionId: lane.agentSessionId } : {}), detail: `${this.agent} print runs are one-shot` };
+  }
+}
+
 // ------------------------------------------------- Claude Code variants
 function claudeVariant(orca, { agent, displayName, notes, declared, ...options }) {
   const adapter = new orca.ClaudeAdapter(options);
@@ -534,6 +649,8 @@ const EXTRA = {
     notes: [{ code: 'accept_edits', note: 'Edit and Write are allowed in the lane cwd; Bash and other prompting tools are still denied and surface as permissionDenials.' }],
     declared: { permissionMode: 'acceptEdits' },
   }),
+  agy: (orca) => new AgyAdapter(orca, { agent: 'agy', displayName: 'Google Antigravity CLI (plan / read-only)', mode: 'plan' }),
+  'agy-edit': (orca) => new AgyAdapter(orca, { agent: 'agy-edit', displayName: 'Google Antigravity CLI (accept-edits)', mode: 'accept-edits' }),
   deepseek: (orca) => {
     const route = process.env.ORCA_DEEPSEEK_ROUTE || 'opencode-go';
     if (!['opencode-go', 'api'].includes(route)) throw new Error(`ORCA_DEEPSEEK_ROUTE must be opencode-go or api, not ${route}`);
@@ -600,6 +717,7 @@ function policyTarget(agent, cwd, model) {
     case 'vibe': return { models: [model], provider: 'mistral' };
     case 'codex': return { models: [model], provider: 'openai' };
     case 'dsh': return { models: [model], provider: 'deepseek' };
+    case 'agy': case 'agy-edit': return { models: [model || env.ORCA_AGY_MODEL], provider: 'google' };
     default: return { models: [model], provider: agent };
   }
 }
