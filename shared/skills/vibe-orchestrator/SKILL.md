@@ -49,6 +49,13 @@ This keeps Claude's tools, skills, rules, and profile system. Native OpenCode co
 
 ## Mistral Vibe
 
+Which allowance pays: Mistral's own client (`vibe`, `vibe -p`, `vibe-acp`) spends the plan's large
+Vibe allowance; any other client or harness calling the API (Hermes, OpenCode, a script) spends the
+small API allowance, which every key on the account shares. On 2026-12-09 every key got HTTP 402 on a
+raw API call and answered through `vibe -p`. So send Mistral work through `vibe -p` (or an Orca `vibe`
+lane) with whole tasks; `vibe-acp` used as a bare model inside another harness runs Vibe's own agent loop
+per turn (minutes and up to 130k tokens per call). Never imitate the official client's request metadata.
+
 Inspect the selected provider/profile and current `vibe --help`. Specify an agent on each scripted invocation; an interactive default does not prove headless permissions. Keep a wall deadline and usage/turn bounds independent of buffered stdout. Empty output alone does not establish a stall, and HTTP 402, 429, authentication failure, and unreachable inference are different failures. See [Vibe headless guidance](https://irregularpedia.org/ai-ml/vibe-headless-gotchas/).
 
 ## Cost discipline

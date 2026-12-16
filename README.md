@@ -10,6 +10,9 @@ For native OpenCode rules, read-only agents, repaired shared skills and bounded 
 see [the scoped local setup](docs/opencode-local.md).
 Where each model provider's credential lives (Codex, Lumo, Beam, DeepSeek, OpenCode, local
 models) and how a remote Hermes server gets its own access: [model providers](docs/model-providers.md).
+For the agent orchestration stack (Hermes, Paperclip, Orca and board operations), see
+[company Hermes](docs/company-hermes.md), [Hermes under Paperclip](docs/company-paperclip.md),
+[Hermes coding board lessons](docs/hermes-coding-board.md), and [orca-lanes](docs/orca-lanes.md).
 
 The workstation bootstrap asks which terminals to install: Warp, Ghostty, herdr, Wave
 Terminal, kitty and Zellij on both systems, iTerm2 and cmux on macOS, and Alacritty on

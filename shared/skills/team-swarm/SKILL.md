@@ -11,6 +11,12 @@ checks and a stop condition. Preserve primary dirty work. A worktree is not a
 security boundary. Read-only review should receive the relevant diff and test
 evidence; validate findings independently.
 
+Route first: when the work is code meant for a project's `main` and
+`hermes-ops board-projects .` exits 0, the Hermes board is the execution lane.
+Write the swarm's pieces as cards (`hermes-ops` skill, "Hand coding work to the
+board") instead of dispatching writers here. Exit 1 or no `hermes-ops`: use the
+lanes below. Exit 2 means the board could not be read; say so and ask.
+
 For this machine's controller, read
 ~/.codex/skills/team-orchestrator/SKILL.md and only the references relevant to the
 chosen lane. Its v0.1 authenticated model dispatch remains blocked pending
