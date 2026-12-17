@@ -36,7 +36,7 @@ def desktop_config(existing):
     return cfg
 
 
-def worker_config(existing,routes,workspace,default,auxiliary_models=None,delegation_model=None,max_turns=None):
+def worker_config(existing,routes,workspace,default,auxiliary_models=None,delegation_model=None,max_turns=None,refuse_plugins=False):
     # kanban_auto_decompose is deliberately not passed: the dispatcher reads the root config, and
     # the Paperclip qualification pins each role config's hash, so roles keep auto_decompose on.
     cfg=hermes_config(existing,routes,workspace,default,company_roles=True,auxiliary_models=auxiliary_models,delegation_model=delegation_model)
@@ -46,9 +46,31 @@ def worker_config(existing,routes,workspace,default,auxiliary_models=None,delega
     cfg['agent'].setdefault('max_turns',16)
     # A private role_max_turns entry wins over the profile's own value; absent, that value stays.
     if max_turns is not None:cfg['agent']['max_turns']=max_turns
+    if refuse_plugins:refuse_role_plugins(cfg)
     # Native -q policy requires a separate approval for arbitrary Python cells.
     # Do not advertise that unavailable tool to unattended workers or widen policy.
     cfg['platform_toolsets']['cli']=[t for t in cfg['platform_toolsets']['cli'] if t!='code_execution']
+    return cfg
+
+
+def refuse_role_plugins(cfg):
+    """A role loads only what this setup gives it.
+
+    Hermes installs and enables every catalog plugin marked default in every profile home, once, at
+    the first start after the catalog or the release changes. Between 2026-12-07 and 2026-12-17 the
+    three company roles received four that way: a mobile-app connector (hooks on every tool call),
+    QQ and Weixin gateways (Tencent servers) and a Gemini model provider, none requested, while the
+    roles run only on the approved routes. Each install changed the pinned role config. With
+    security.allow_lazy_installs off Hermes fetches nothing for the home (hermes_cli.default_plugins
+    fetch_policy), and a plugin in plugins.disabled loads nowhere, model providers included. Bundled
+    backends and platforms load whatever plugins.enabled says, so emptying it removes nothing core.
+    """
+    cfg['security']={**(cfg.get('security') or {}),'allow_lazy_installs':False}
+    plugins=dict(cfg.get('plugins') or {})
+    named=[*(plugins.get('enabled') or []),*(cfg.get('_default_plugins_installed') or [])]
+    plugins['enabled']=[]
+    plugins['disabled']=sorted({n for n in [*(plugins.get('disabled') or []),*named] if isinstance(n,str) and n})
+    cfg['plugins']=plugins
     return cfg
 
 
@@ -92,7 +114,7 @@ def main():
         existing=yaml.safe_load(config.read_text()) if config.exists() else {}
         configured=worker_config(existing or {},cfg['routes'],workspace,
             role_models.get(name,cfg['default_model']),auxiliary_models,cfg.get('delegation_model'),
-            max_turns=role_max_turns(cfg).get(name))
+            max_turns=role_max_turns(cfg).get(name),refuse_plugins=cfg.get('role_refuse_plugins') is True)
         write(config,yaml.safe_dump(configured,sort_keys=False),args.apply)
         soul=target/'SOUL.md';text=soul.read_text() if soul.exists() else ''
         marker='<!-- work-desktop-role -->'
