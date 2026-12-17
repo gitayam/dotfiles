@@ -291,6 +291,21 @@ run with it. A task's native `--max-runtime`
 is the separate whole-worker cap; set it and `--max-retries 1` for one attempt.
 Large assignments need bounded milestones or an explicit profile budget change.
 
+Hermes installs and enables every catalog plugin marked default in every profile,
+once, at the first start after the catalog or the release changes. Between
+2026-12-07 and 2026-12-17 the three roles received four that way (a mobile-app
+connector with hooks on every tool call, QQ and Weixin gateways that relay through
+Tencent's servers, and a Gemini model provider), none requested, and each install
+changed the role config the Paperclip qualification pins. The private input
+`role_refuse_plugins: true` makes the desktop setup write
+`security.allow_lazy_installs: false` into each role (Hermes then fetches nothing
+for that profile), empty `plugins.enabled` and list every plugin it named, and
+every default Hermes recorded installing, in `plugins.disabled`, which no plugin
+loads past, model providers included. Bundled backends and platforms load whatever
+`plugins.enabled` says, so nothing core is removed. A second run writes the same
+bytes. Turning it on rewrites each role's `config.yaml`: re-enrol and run the
+acceptance battery.
+
 The Claude hook checks both the exact endpoint and model tiers. It applies to
 the whole work-only device, and only company paths/remotes on the personal Mac.
 It is a workflow guard, not an operating-system egress firewall. The owner can

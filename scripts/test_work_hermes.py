@@ -400,6 +400,33 @@ class WorkRoutes(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'role_max_turns must map known roles'):
                 model_policy(dict(routes=ROUTES,role_max_turns=bad))
 
+    def test_roles_can_refuse_catalog_default_plugins_and_lazy_installs(self):
+        # 2026-12-07 to 12-17: Hermes enabled four catalog defaults in every role (a mobile connector, QQ and
+        # Weixin gateways, a Gemini provider), none requested; each install changed the pinned role config.
+        workspace=Path('/tmp/company')
+        existing={'agent':{'max_turns':24},'_default_plugins_installed':['google','hermes-mobile-app-connector','qqbot','weixin'],
+                  'plugins':{'enabled':['google','hermes-mobile-app-connector','qqbot','weixin'],'disabled':['spotify']},
+                  'security':{'redact_secrets':True}}
+        kept=worker_config(existing,ROUTES,workspace,'local')
+        self.assertEqual(kept['plugins'],existing['plugins']);self.assertNotIn('allow_lazy_installs',kept['security'])
+        refused=worker_config(existing,ROUTES,workspace,'local',refuse_plugins=True)
+        self.assertIs(refused['security']['allow_lazy_installs'],False);self.assertIs(refused['security']['redact_secrets'],True)
+        self.assertEqual(refused['plugins']['enabled'],[])
+        self.assertEqual(refused['plugins']['disabled'],['google','hermes-mobile-app-connector','qqbot','spotify','weixin'])
+        self.assertEqual(refused['_default_plugins_installed'],existing['_default_plugins_installed'])  # Hermes's own record stays
+        self.assertEqual(existing['plugins']['enabled'][0],'google')  # the caller's dict is not changed
+        # A second refresh writes the same bytes, so a re-enrolled role keeps its pin.
+        again=worker_config(refused,ROUTES,workspace,'local',refuse_plugins=True)
+        self.assertEqual(json.dumps(again),json.dumps(refused))
+        for bad in ['true',1,None,[]]:
+            with self.assertRaisesRegex(ValueError,'role_refuse_plugins must be true or false'):
+                model_policy(dict(routes=ROUTES,role_refuse_plugins=bad))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            saved=planned_writes(setup,root,private_config(root,role_refuse_plugins=True))
+            self.assertIs(json.loads(saved[PRIVATE])['role_refuse_plugins'],True)
+            self.assertEqual(planned_writes(setup,root,json.loads(saved[PRIVATE])),saved)
+
     def test_role_prompt_names_personal_repositories_and_the_direction_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()

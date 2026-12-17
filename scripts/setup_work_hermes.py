@@ -198,6 +198,8 @@ def model_policy(cfg):
         raise ValueError('kanban_auto_decompose must be true or false.')
     if 'kanban_sleep_compensate' in cfg and not isinstance(cfg['kanban_sleep_compensate'],bool):
         raise ValueError('kanban_sleep_compensate must be true or false.')
+    if not isinstance(cfg.get('role_refuse_plugins',False),bool):
+        raise ValueError('role_refuse_plugins must be true or false.')
     for name in ['kanban_max_in_progress','kanban_max_in_progress_per_profile']:
         kanban_limit(cfg,name)
     role_max_turns(cfg)
@@ -603,7 +605,7 @@ def main():
                       'vibe':shutil.which('vibe') or str(home/'.local/bin/vibe'),'dsh':DSH}}
     for name in ['role_models','auxiliary_models','delegation_model','kanban_auto_decompose',
                  'kanban_max_in_progress','kanban_max_in_progress_per_profile','role_max_turns',
-                 'kanban_sleep_compensate']:
+                 'kanban_sleep_compensate','role_refuse_plugins']:
         if name in saved:cfg[name]=saved[name]
     if a.sleep_compensate:cfg['kanban_sleep_compensate']=True
     _,auxiliary_models=model_policy(cfg)
