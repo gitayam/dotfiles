@@ -295,6 +295,86 @@ def route_health(state, report, fetch=None):
     return report
 
 
+# Files the installers copy byte for byte out of this repository, outside the registry's pinned contract (the pinned
+# launcher, intake and graph module are checked against the contract instead). Installed path, then its source.
+COPIES=(('lib/audit_work_paperclip.py','scripts/audit_work_paperclip.py'),
+        ('lib/heal_work_stack.py','scripts/heal_work_stack.py'),
+        ('bin/guard_raw_cards.py','scripts/guard_raw_cards.py'),
+        ('bin/work_sleep_compensate.py','scripts/work_sleep_compensate.py'),
+        ('bin/work-ai','shared/bin/work-ai'),
+        ('PAPERCLIP-HERMES.md','docs/company-paperclip.md'))
+SKILL_SOURCE='shared/skills/company-orchestration/SKILL.md'
+BLOB=re.compile(r'[0-9a-f]{40}')
+
+
+def blob_id(path):
+    """Git's id for a file's bytes, so a copy can be compared with any commit without running git on the copy."""
+    data=Path(path).read_bytes();return hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()
+
+
+def copy_health(state, report, repo=None, home=None, run=subprocess.run):
+    """Say whether each installed copy equals its source on the repository's default branch, as last fetched.
+
+    A merge changes the source, not the copies: on 2026-12-17 the monitor had run the audit of 2026-12-04 for six days
+    and its snapshot lacked the model-route check, and all six copies of the orchestration skill lacked the paragraph
+    written after that route was swapped. One copy matched no commit on the default branch at all: the hook every
+    Claude Code tool call runs had been installed from a branch nobody pushed, so a refresh from main would have put
+    the old hook back. So a copy is `current`, `older` (an earlier version of the default branch: refresh it), or
+    `not on the default branch` (a hand edit or another branch: land it before refreshing, or the refresh erases it).
+    Git reads only; nothing is fetched, so the answer is as fresh as the last fetch, which the report gives."""
+    state=Path(state).expanduser();home=Path(home).expanduser() if home else Path.home()
+    reg=json.loads((state/'paperclip-hermes.json').read_text());cfg=json.loads((state/'config.json').read_text())
+    repo=Path(repo or cfg.get('dotfiles') or home/'Git/dotfiles').expanduser()
+    hh=Path(reg['hermes_home']);skill_homes=[hh,*[hh/'profiles'/role for role in sorted(reg.get('profiles') or {})]]
+    pairs=[(state/inst,src) for inst,src in COPIES]
+    pairs+=[(h/'skills/autonomous-ai-agents/company-orchestration/SKILL.md',SKILL_SOURCE) for h in skill_homes]
+    if cfg.get('workspace'):pairs.append((Path(cfg['workspace'])/'.claude/skills/company-orchestration/SKILL.md',SKILL_SOURCE))
+    pairs.append((home/'.claude/skills/company-orchestration/SKILL.md',SKILL_SOURCE))
+    pairs=[(inst,src) for inst,src in pairs if inst.is_file()]  # A copy this machine never installed is not judged.
+    if not pairs:return report
+    env=dict(os.environ,GIT_OPTIONAL_LOCKS='0',GIT_TERMINAL_PROMPT='0')
+    def git(*args):
+        return run(['git','-C',str(repo),*args],capture_output=True,text=True,timeout=20,check=True,
+                   stdin=subprocess.DEVNULL,env=env).stdout
+    try:
+        ref='refs/remotes/origin/HEAD'
+        try:commit=git('rev-parse','--verify','--quiet',ref+'^{commit}').strip()
+        except subprocess.CalledProcessError:ref='refs/remotes/origin/main';commit=git('rev-parse','--verify','--quiet',ref+'^{commit}').strip()
+        sources=sorted({src for _,src in pairs});current={}
+        for line in git('ls-tree',commit,'--',*sources).splitlines():
+            meta,_,path=line.partition('\t');fields=meta.split()
+            if len(fields)==3 and BLOB.fullmatch(fields[2]):current[path]=fields[2]
+        history={}
+        for src in sources:
+            seen={};at=None
+            for line in git('log','--format=commit %H','--raw','--no-abbrev','--no-renames','-n','300',commit,'--',src).splitlines():
+                if line.startswith('commit '):at=line[7:19]
+                elif line.startswith(':') and at:
+                    fields=line.split('\t')[0].split()
+                    if len(fields)>=4 and BLOB.fullmatch(fields[3]):seen.setdefault(fields[3],at)
+            history[src]=seen
+        common=Path(git('rev-parse','--git-common-dir').strip())
+        fetched=(repo/common if not common.is_absolute() else common)/'FETCH_HEAD'
+        age=round((time.time()-fetched.stat().st_mtime)/3600,1) if fetched.is_file() else None
+    except (OSError,ValueError,subprocess.SubprocessError) as exc:
+        report['copies']={'status':'unverified','repository':str(repo),'error':type(exc).__name__}
+        report['scope']+='; installed copies could not be compared with the repository'
+        return report
+    files={}
+    for inst,src in pairs:
+        blob=blob_id(inst)
+        if blob==current.get(src):entry={'source':src,'status':'current'}
+        elif blob in history.get(src,{}):entry={'source':src,'status':'older','equals':history[src][blob]}
+        else:entry={'source':src,'status':'not on the default branch'}
+        files[str(inst)]=entry
+    report['copies']={'repository':str(repo),'ref':ref.replace('refs/remotes/',''),'commit':commit[:12],
+                      'fetched_hours_ago':age,'files':files}
+    report['checks']['installed_copies_current']=all(e['status']=='current' for e in files.values())
+    report['all_pass']=all(report['checks'].values())
+    report['scope']+='; each installed copy against its source on the default branch as last fetched (never fetches)'
+    return report
+
+
 def write_report(path, report):
     """Replace only the latest private snapshot, including incomplete checks."""
     path=Path(path).expanduser();path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -342,7 +422,9 @@ def main():
     a=p.parse_args()
     try:
         report=collect(a.state)
-        if a.health:service_health(a.state,report);job_health(a.state,report);launcher_health(report);route_health(a.state,report)
+        if a.health:
+            service_health(a.state,report);job_health(a.state,report);launcher_health(report);route_health(a.state,report)
+            copy_health(a.state,report)
         if a.board:report['boards']=[board_health(a.state,b) for b in a.board]
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
         report={'observed_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'all_pass':False,

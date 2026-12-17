@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from audit_work_paperclip import collect,digest,config_fingerprint,service_health,write_report,board_health,hermes_runtime,job_health,launcher_health,route_health,SERVICE_LABEL
+from audit_work_paperclip import collect,digest,config_fingerprint,service_health,write_report,board_health,hermes_runtime,job_health,launcher_health,route_health,copy_health,blob_id,SERVICE_LABEL
 from setup_work_monitor import monitor_plist,check_owned,install_scripts,MARKER,SCRIPTS
 
 OLD='a'*40;NEW='b'*40
@@ -265,6 +265,46 @@ class Audit(unittest.TestCase):
         (self.root/'config.json').write_text(json.dumps({'routes':{'1':{'name':'Far','model':'m','url':'http://192.0.2.1/v1'}}}))
         r=route_health(self.root,{'checks':{},'all_pass':True,'scope':'s'})
         self.assertEqual(r['routes']['1']['status'],'unreachable');self.assertEqual(len(seen),1)
+    def test_each_installed_copy_is_current_older_or_not_on_the_default_branch(self):
+        # 2026-12-17: the monitor ran a six-day-old audit, six skill copies lacked a merged paragraph, and the installed
+        # work-ai hook came from a branch nobody pushed, so a refresh from main would have reverted it.
+        repo=self.root/'dotfiles';home=self.root/'home';ws=self.root/'ws'
+        env=dict(os.environ,GIT_CONFIG_GLOBAL=os.devnull,GIT_CONFIG_NOSYSTEM='1',GIT_AUTHOR_NAME='t',GIT_AUTHOR_EMAIL='t@localhost',
+                 GIT_COMMITTER_NAME='t',GIT_COMMITTER_EMAIL='t@localhost')
+        def git(*a):return subprocess.run(['git','-C',str(repo),*a],check=True,capture_output=True,text=True,env=env).stdout.strip()
+        def put(rel,text):f=repo/rel;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(text)
+        repo.mkdir();git('init','-q')
+        for rel in ['scripts/audit_work_paperclip.py','shared/bin/work-ai','shared/skills/company-orchestration/SKILL.md']:put(rel,rel+' v1\n')
+        git('add','-A');git('commit','-qm','one');first=git('rev-parse','HEAD')[:12]
+        for rel in ['scripts/audit_work_paperclip.py','shared/skills/company-orchestration/SKILL.md']:put(rel,rel+' v2\n')
+        git('add','-A');git('commit','-qm','two')
+        git('update-ref','refs/remotes/origin/main','HEAD');git('symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/main')
+        put('shared/bin/work-ai','pushed nowhere\n')  # the working tree is not the default branch
+        (self.root/'config.json').write_text(json.dumps({'workspace':str(ws)}))
+        def install(path,text):path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text)
+        install(self.root/'lib/audit_work_paperclip.py','scripts/audit_work_paperclip.py v1\n')
+        install(self.root/'bin/work-ai','from an unpushed branch\n')
+        skills=[self.root/'hermes/skills/autonomous-ai-agents/company-orchestration/SKILL.md',
+                self.root/'hermes/profiles/zf-planner/skills/autonomous-ai-agents/company-orchestration/SKILL.md',
+                ws/'.claude/skills/company-orchestration/SKILL.md',home/'.claude/skills/company-orchestration/SKILL.md']
+        for s in skills:install(s,'shared/skills/company-orchestration/SKILL.md v2\n')
+        def read():return copy_health(self.root,{'checks':{'earlier':True},'all_pass':True,'scope':'s'},repo=repo,home=home)
+        r=read()
+        self.assertFalse(r['checks']['installed_copies_current']);self.assertFalse(r['all_pass'])
+        files=r['copies']['files'];self.assertEqual(r['copies']['ref'],'origin/HEAD')
+        self.assertEqual(files[str(self.root/'lib/audit_work_paperclip.py')],{'source':'scripts/audit_work_paperclip.py','status':'older','equals':first})
+        self.assertEqual(files[str(self.root/'bin/work-ai')]['status'],'not on the default branch')
+        for s in skills:self.assertEqual(files[str(s)]['status'],'current')
+        # Copies this machine never installed (the repair job, the intake guard) are not judged.
+        self.assertNotIn(str(self.root/'lib/heal_work_stack.py'),files);self.assertEqual(len(files),2+len(skills))
+        # Refreshed from the default branch: every copy current, the check passes.
+        install(self.root/'lib/audit_work_paperclip.py','scripts/audit_work_paperclip.py v2\n')
+        install(self.root/'bin/work-ai','shared/bin/work-ai v1\n')
+        r=read();self.assertTrue(r['checks']['installed_copies_current']);self.assertTrue(r['all_pass'])
+        self.assertEqual(blob_id(self.root/'bin/work-ai'),git('rev-parse','HEAD:shared/bin/work-ai'))
+        # No repository to compare with: said so, and no check is added.
+        r=copy_health(self.root,{'checks':{},'all_pass':True,'scope':'s'},repo=self.root/'missing',home=home)
+        self.assertEqual(r['copies']['status'],'unverified');self.assertNotIn('installed_copies_current',r['checks'])
     def test_a_service_launcher_that_names_one_installed_version_fails_before_the_upgrade_that_removes_it(self):
         agents=self.root/'LaunchAgents';agents.mkdir();shim=self.root/'bin/paperclipai'
         def read():return launcher_health({'checks':{'earlier':True},'all_pass':True,'scope':'s'},agents)

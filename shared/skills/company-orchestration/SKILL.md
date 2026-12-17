@@ -46,7 +46,11 @@ only with no run live in any company and at most once in thirty minutes. Read
 `.workstation/monitor/heal-latest.json` before restarting anything yourself. Both
 jobs run copies their installers write to `.workstation/lib`, not a checkout's
 files: after a merge that changes the audit or the repair script, run the two
-installers again, and read `jobs_run_installed_scripts` in the audit. On a laptop,
+installers again, and read `jobs_run_installed_scripts` in the audit. A merge is
+not an install: `installed_copies_current` fails while any installed copy (these
+scripts, `work-ai`, this skill's six copies) differs from the default branch.
+Refresh an `older` copy with its installer; land a copy `not on the default
+branch` first, because a refresh from main erases it. On a laptop,
 install `scripts/setup_work_sleep_compensate.py --board <board> --apply` (the
 main installer records the choice with `--sleep-compensate` and prints this
 command): every minute it pushes running workers' active starts forward by the

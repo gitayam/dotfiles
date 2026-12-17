@@ -252,6 +252,18 @@ every board card set to the configured model fell back to the local model withou
 warning, up to sixteen workers shared its two slots, and a laptop on battery ran down.
 Only `zf-status`, run by hand, had said so.
 
+`--health` also compares every copy an installer writes byte for byte (the monitor and
+repair scripts, the intake guard, the sleep job, `work-ai`, `PAPERCLIP-HERMES.md` and the
+six copies of the orchestration skill) with its source on this repository's default
+branch as last fetched, under `copies`, and `installed_copies_current` fails unless each
+is `current`. `older` means a merge was never installed: run that file's installer (dry
+run first). `not on the default branch` means a hand edit or a copy installed from another
+branch: land that change first, or the refresh erases it. The audit never fetches; the
+report gives the age of the last fetch. A copy this machine never installed is not judged,
+and the pinned launcher, intake and graph module are checked against the contract instead.
+On 2026-12-17 this found the monitor running the audit of 2026-12-04, all six skill copies
+of 2026-12-03, and the installed `work-ai` hook from a branch nobody had pushed.
+
 `--health` also compares the running server version with its enrolled source,
 checks startup readiness and database backup health. Instance-wide native
 recovery counters can include historical or other-company issues; they are
