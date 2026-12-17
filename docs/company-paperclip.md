@@ -60,9 +60,20 @@ days; on November 28 the operator updated to 0.23.5 with the board idle and
 repeated the acceptance on it the same hour, and the receipt names that
 revision. The Desktop app installed 0.23.6 on December 3; the acceptance run
 that day did not pass, and 0.23.6 was accepted on December 4, once the
-launcher kept its runs from going silent. Read the installed version from the
-audit's `hermes` entry, not from this paragraph; see "Repeating the acceptance
-after a runtime update".
+launcher kept its runs from going silent. The Desktop app then installed
+1.0.0 (December 8), 1.0.3 (December 12) and 1.0.6 (December 17). Two of those
+updates put catalog default plugins into the three role profiles (QQ and
+WeChat gateways with 1.0.0, a Gemini model provider with 1.0.6), as a catalog
+change had on December 7 without an update (a mobile-app connector); each
+changed a pinned role config. The roles now refuse them
+(`role_refuse_plugins`, [company-hermes.md](company-hermes.md)), and 1.0.6 was
+accepted on December 17. The Desktop app starts a Hermes update only from
+its update control (**Update now** or **Restart to update**), never on its
+own; the update receipts say `initiator: desktop` for those. The audit's
+`hermes_runtime_accepted` fails within one monitor cycle of any update, and
+the session-start line names it. Read the installed
+version from the audit's `hermes` entry, not from this paragraph; see
+"Repeating the acceptance after a runtime update".
 
 Paperclip ran 2026.1106.0 until December 4, 2026. 2026.1117.0 was never
 accepted: an isolated candidate passed actual Hermes hello probes and stayed
@@ -477,6 +488,20 @@ the model server's speed had. That is also the limit of both runs: **no run
 lasted five minutes, so the stop the line prevents was not provoked.** What
 was seen is in the next section. On 2026.1202.0 the acceptance helper differs
 from the unchanged one in one constant; see "Updating Paperclip".
+
+December 17, Hermes 1.0.6, with the roles re-enrolled at their new config
+bytes (plugins refused) and the contract unchanged since December 4: the
+battery passed whole, from 18:18, every helper at its first attempt and no
+attempt set aside, 11 native runs succeeded and one cancelled on purpose, in
+twenty-two minutes. Another session's fifteen cards on the same model server
+had ended 49 seconds before; from 18:19 nothing else ran. A worker took 51 to
+302 seconds and exited 5 to 9 seconds after its Done. The analysis phase ran
+302 seconds, **the first counted run of five minutes or more with the line**:
+the server stored it five times, the longest stretch with no stored output was
+60 seconds, and the run was not finalized early. The runtime changed by ten
+thousand commits between the two receipts; the source read was limited to what
+the launcher and the helpers rely on (the `chat` flags, the ephemeral prompt
+variable, the session columns), and the rest is accepted by the battery.
 
 #### A run that says nothing for five minutes
 
