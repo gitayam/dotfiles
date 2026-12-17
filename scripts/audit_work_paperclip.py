@@ -388,6 +388,49 @@ def write_report(path, report):
         if name and os.path.exists(name):os.unlink(name)
 
 
+def failing_since(previous, report, now):
+    """When each failing check began failing, carried forward from the last snapshot.
+
+    The monitor wrote "three checks failing" every five minutes for about 28 hours before anyone read it (2026-12-08),
+    and the next reader had to work out from file times how long they had failed. A check failing in the last snapshot
+    keeps its start; one the last snapshot shows failing without a start (written before this field) began no later
+    than that snapshot; one that passed there, or is new, starts now."""
+    previous=previous if isinstance(previous,dict) else {}
+    was=previous.get('checks') if isinstance(previous.get('checks'),dict) else {}
+    since=previous.get('failing_since') if isinstance(previous.get('failing_since'),dict) else {}
+    return {name:(since.get(name) or previous.get('observed_at') or now) if was.get(name) is False else now
+            for name,ok in (report.get('checks') or {}).items() if not ok}
+
+
+def local_time(stamp):
+    try:return datetime.datetime.fromisoformat(stamp).astimezone().strftime('%Y-%m-%d %H:%M %Z')
+    except (TypeError,ValueError):return 'an unknown time'
+
+
+def summary(path, now=None):
+    """One line for a person or a session start, read from a saved snapshot without running the audit: which checks
+    fail and since when, or that the snapshot is missing, incomplete or stale. None when every check passes and the
+    snapshot is fresh, so the line appears only when there is something to do."""
+    path=Path(path).expanduser();now=now or datetime.datetime.now(datetime.timezone.utc)
+    try:snap=json.loads(path.read_text())
+    except (OSError,ValueError):return 'Company stack monitor: no readable snapshot at '+str(path)+'; is the audit job installed?'
+    if not isinstance(snap,dict):return 'Company stack monitor: the snapshot at '+str(path)+' has an unknown shape.'
+    if snap.get('incomplete'):return 'Company stack monitor: the last audit was incomplete ('+str(snap.get('error') or 'no reason given')+').'
+    parts=[]
+    try:stale=now>datetime.datetime.fromisoformat(snap['fresh_until'])
+    except (KeyError,TypeError,ValueError):stale=True
+    if stale:parts.append('snapshot stale since '+local_time(snap.get('fresh_until'))+', so the audit job may have stopped')
+    checks=snap.get('checks') if isinstance(snap.get('checks'),dict) else {}
+    since=snap.get('failing_since') if isinstance(snap.get('failing_since'),dict) else {}
+    failing=sorted((k for k,v in checks.items() if not v),key=lambda k:(since.get(k) or '',k))
+    if failing:
+        parts.append('%d of %d checks failing: '%(len(failing),len(checks))+', '.join(
+            k+(' (since '+local_time(since[k])+')' if since.get(k) else '') for k in failing))
+    if not parts:return None
+    return ('Company stack audit of '+local_time(snap.get('observed_at'))+': '+'; '.join(parts)+
+            '. Details: '+str(path)+'; the upkeep notes say what each needs.')
+
+
 def board_health(state, board, run=subprocess.run, now=None):
     """Use native JSON output; never infer that a held card should be released."""
     if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}',board):raise ValueError('Invalid board slug.')
@@ -419,7 +462,13 @@ def main():
     p.add_argument('--health',action='store_true',help='Also check running version, startup and backup health; recovery counts remain advisory.')
     p.add_argument('--output',type=Path,help='Atomically write a mode-600 latest snapshot, including failed or incomplete checks.')
     p.add_argument('--board',action='append',default=[],help='Also summarize an existing enrolled Hermes board through its native read-only CLI.')
+    p.add_argument('--summary',type=Path,metavar='SNAPSHOT',help='Print one line from a saved snapshot (failing checks and since when, '
+                   'or that it is stale) and exit 0; runs no audit and prints nothing when all pass. For a session-start hook.')
     a=p.parse_args()
+    if a.summary:
+        line=summary(a.summary)
+        if line:print(line)
+        return 0
     try:
         report=collect(a.state)
         if a.health:
@@ -436,6 +485,10 @@ def main():
             report['upgrade_action']='Separate canary, backup/restore and contract acceptance required before changing the live instance.'
         except Exception:report['latest_stable']={'status':'unverified'}
     if a.output:
+        try:previous=json.loads(Path(a.output).expanduser().read_text())
+        except (OSError,ValueError):previous=None
+        report['failing_since']=failing_since(previous,report,report.get('observed_at') or
+                                              datetime.datetime.now(datetime.timezone.utc).isoformat())
         report['fresh_until']=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=15)).isoformat()
         write_report(a.output,report)
     print(json.dumps(report,indent=2));return 0 if report['all_pass'] else 2

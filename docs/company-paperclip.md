@@ -228,6 +228,16 @@ new results. Monitoring does not call models, poll releases, dispatch work,
 resume tasks or restart services. Only this new monitor is loaded; the existing
 gateway and Paperclip processes remain untouched.
 
+A snapshot nobody reads tells nobody: on 2026-12-08 the job had written "three
+checks failing" for about 28 hours before an upkeep pass opened the file. Each
+snapshot therefore carries `failing_since`, when each failing check began failing,
+carried from one snapshot to the next (a check the previous snapshot showed failing
+without a start began no later than that snapshot). `audit_work_paperclip.py
+--summary <snapshot>` prints one line, which checks fail and since when, or that the
+snapshot is missing, incomplete or stale, and nothing when all pass; it runs no
+audit and always exits 0, so a session-start hook can print it where a person or an
+agent will see it.
+
 The job runs a copy of the audit that the installer writes to
 `~/zenithflow/.workstation/lib/`, not the file in this checkout. Until
 December 3, 2026 it ran the checkout's file, so it ran whatever branch was

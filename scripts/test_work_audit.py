@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from audit_work_paperclip import collect,digest,config_fingerprint,service_health,write_report,board_health,hermes_runtime,job_health,launcher_health,route_health,copy_health,blob_id,SERVICE_LABEL
+from audit_work_paperclip import collect,digest,config_fingerprint,service_health,write_report,board_health,hermes_runtime,job_health,launcher_health,route_health,copy_health,blob_id,failing_since,summary,SERVICE_LABEL
 from setup_work_monitor import monitor_plist,check_owned,install_scripts,MARKER,SCRIPTS
 
 OLD='a'*40;NEW='b'*40
@@ -305,6 +305,41 @@ class Audit(unittest.TestCase):
         # No repository to compare with: said so, and no check is added.
         r=copy_health(self.root,{'checks':{},'all_pass':True,'scope':'s'},repo=self.root/'missing',home=home)
         self.assertEqual(r['copies']['status'],'unverified');self.assertNotIn('installed_copies_current',r['checks'])
+    def test_a_failing_check_keeps_the_time_it_began_failing(self):
+        # 2026-12-08: the monitor wrote "three checks failing" for about 28 hours and the reader worked it out from file times.
+        t0,t1,t2='2026-12-07T21:35:00+00:00','2026-12-08T02:00:00+00:00','2026-12-08T02:05:00+00:00'
+        first={'observed_at':t0,'checks':{'a':False,'b':True}}
+        self.assertEqual(failing_since(None,first,t0),{'a':t0})
+        first['failing_since']=failing_since(None,first,t0)
+        later={'observed_at':t1,'checks':{'a':False,'b':False,'c':True}}
+        self.assertEqual(failing_since(first,later,t1),{'a':t0,'b':t1})
+        # A snapshot written before this field: the check began failing no later than that snapshot.
+        old={'observed_at':t1,'checks':{'a':False,'b':True}}
+        self.assertEqual(failing_since(old,{'checks':{'a':False}},t2),{'a':t1})
+        # Fixed, then failing again: a new start. An unreadable or incomplete previous snapshot starts everything now.
+        self.assertEqual(failing_since({'checks':{'a':True},'failing_since':{'a':t0}},{'checks':{'a':False}},t2),{'a':t2})
+        self.assertEqual(failing_since({'incomplete':True},{'checks':{'a':False}},t2),{'a':t2})
+        self.assertEqual(failing_since('garbage',{'checks':{'a':False}},t2),{'a':t2})
+    def test_the_summary_line_names_failing_checks_and_a_stale_snapshot_and_is_silent_when_all_pass(self):
+        import datetime
+        snap=self.root/'monitor/latest.json';snap.parent.mkdir()
+        now=datetime.datetime(2026,12,17,21,0,tzinfo=datetime.timezone.utc)
+        def save(**k):snap.write_text(json.dumps({'observed_at':'2026-12-17T20:55:00+00:00','fresh_until':'2026-12-17T21:10:00+00:00',**k}))
+        save(checks={'a':True,'b':True});self.assertIsNone(summary(snap,now))
+        save(checks={'a':True,'b':False,'c':False},failing_since={'b':'2026-12-07T21:35:00+00:00','c':'2026-12-17T20:40:00+00:00'})
+        line=summary(snap,now)
+        self.assertIn('2 of 3 checks failing',line);self.assertLess(line.index('b (since'),line.index('c (since'))
+        self.assertNotIn('stale',line);self.assertIn(str(snap),line)
+        later=now+datetime.timedelta(hours=2);self.assertIn('stale',summary(snap,later))
+        save(checks={'a':True});self.assertIn('stale',summary(snap,later))
+        snap.write_text(json.dumps({'incomplete':True,'error':'service unavailable'}));self.assertIn('incomplete',summary(snap,now))
+        snap.unlink();self.assertIn('no readable snapshot',summary(snap,now))
+        snap.write_text('[]');self.assertIn('unknown shape',summary(snap,now))
+        # The command a session-start hook runs: one line, exit 0, no audit (the state folder here enrols nothing).
+        save(checks={'a':False})
+        script=Path(__file__).resolve().parent/'audit_work_paperclip.py'
+        r=subprocess.run([sys.executable,str(script),'--summary',str(snap),'--state',str(self.root/'nowhere')],capture_output=True,text=True)
+        self.assertEqual(r.returncode,0);self.assertEqual(len(r.stdout.splitlines()),1);self.assertIn('1 of 1 checks failing: a',r.stdout)
     def test_a_service_launcher_that_names_one_installed_version_fails_before_the_upgrade_that_removes_it(self):
         agents=self.root/'LaunchAgents';agents.mkdir();shim=self.root/'bin/paperclipai'
         def read():return launcher_health({'checks':{'earlier':True},'all_pass':True,'scope':'s'},agents)
