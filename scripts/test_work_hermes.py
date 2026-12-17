@@ -427,6 +427,18 @@ class WorkRoutes(unittest.TestCase):
             self.assertIs(json.loads(saved[PRIVATE])['role_refuse_plugins'],True)
             self.assertEqual(planned_writes(setup,root,json.loads(saved[PRIVATE])),saved)
 
+    def test_the_low_battery_hold_setting_is_checked_and_kept_across_a_refresh(self):
+        # Read by heal_work_stack.py: on battery under this charge the board starts nothing new.
+        for bad in ['30',0,100,30.5,True,[]]:
+            with self.assertRaisesRegex(ValueError,'power_hold_below_percent must be a whole number'):
+                model_policy(dict(routes=ROUTES,power_hold_below_percent=bad))
+        model_policy(dict(routes=ROUTES,power_hold_below_percent=30))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            saved=planned_writes(setup,root,private_config(root,power_hold_below_percent=30))
+            self.assertEqual(json.loads(saved[PRIVATE])['power_hold_below_percent'],30)
+            self.assertEqual(planned_writes(setup,root,json.loads(saved[PRIVATE])),saved)
+
     def test_role_prompt_names_personal_repositories_and_the_direction_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()

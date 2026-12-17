@@ -44,7 +44,11 @@ runs, and pin queued cards to what the route now serves with `kanban set-model`
 (never a running card). `scripts/heal_work_stack.py`
 reports that and a stale computer-use driver link; `scripts/setup_work_heal.py
 --apply` installs a separate job that repairs those two, restarting Paperclip
-only with no run live in any company and at most once in thirty minutes. Read
+only with no run live in any company and at most once in thirty minutes. When
+`config.json` sets `power_hold_below_percent`, the same job sets
+`kanban.max_spawn` to 0 while the Mac is on battery under that charge and gives
+the old value back on mains power (`monitor/power-hold.json` says when it
+started); do not release such a hold by hand while still on battery. Read
 `.workstation/monitor/heal-latest.json` before restarting anything yourself. Both
 jobs run copies their installers write to `.workstation/lib`, not a checkout's
 files: after a merge that changes the audit or the repair script, run the two
@@ -60,7 +64,9 @@ time the Mac slept. That does not carry a worker through a closed lid: its turn
 lease lapses in the sleep and it is stopped on wake, blocked after its one
 attempt. With `--recover` the same job releases such cards once the lid is open
 again (at most three times a card; never one that ran out of steps). Before a
-long wave on a laptop, check the power and the lid; after a sleep, read the
+long wave on a laptop, check the power and the lid: a wave started on mains can
+outlast the battery once the charger comes off, and a power-off is not a sleep,
+so nothing releases its crashed cards. After a sleep, read the
 cards again rather than a watcher's last line. Instance-wide
 recovery counters can describe historical or other-company issues; inspect exact
 task/run evidence rather than automatically retrying them. Enrollment/service
