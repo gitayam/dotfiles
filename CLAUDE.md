@@ -106,6 +106,7 @@ OS hardening lives in `macos/harden.sh` and `linux/harden.sh` (alias `harden`). 
 - **Store:** `devices.txt` (one `name age1…` per device), a generated `.sops.yaml`, and `<profile>.env` files (dotenv; values encrypted, key names readable, so `git diff` stays useful).
 - **Device keys:** one standard age X25519 key per device, in the macOS Keychain, the Linux Secret Service (GNOME Keyring/KeePassXC via `secret-tool`), or `~/.config/sops/age/keys.txt` (600) on headless machines. `init` records the backend it used in `~/.config/sops/age/backend`, and falls back to the file if the keyring can't store it.
   - Not Secure Enclave keys: sops 3.13 can't encrypt to `age1tag`/`age1se` recipients without a plugin that only exists for macOS, so Linux devices couldn't add devices or edit.
+  - `init` asks `age-keygen` for a classic key (`-pq=false`), because age 1.4 otherwise makes a ~2,000-character post-quantum one. `add-device` also takes a post-quantum `age1pq1…` key (sops 3.13.3 encrypts to both), but a store that mixes kinds is only as quantum-safe as its classic keys; the `age` CLI refuses such a mix.
 - **Values never on disk or argv:**
   - the Keychain is written via `security -i` on stdin;
   - `import` and `set` encrypt from stdin;
