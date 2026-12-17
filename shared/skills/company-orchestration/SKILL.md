@@ -29,7 +29,9 @@ For ongoing service/board checks, use `scripts/audit_work_paperclip.py --health 
 The enrolled work Mac can install `scripts/setup_work_monitor.py --apply` after
 reviewing its dry run. This read-only LaunchAgent checks every five minutes and
 writes `.workstation/monitor/paperclip-latest.json`; check its timestamp and
-`fresh_until` before trusting it. It never calls models (it only lists each
+`fresh_until` before trusting it, and `failing_since` for how long each failing
+check has failed (`audit_work_paperclip.py --summary <snapshot>` prints that as
+one line, and nothing when all pass). It never calls models (it only lists each
 route's), dispatches or recovers tasks, changes inference routes or restarts the
 gateway/Paperclip. A green status is not proof of work: the audit's
 `service_runtime_present` fails when the Paperclip service runs on a program
