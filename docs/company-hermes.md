@@ -170,7 +170,7 @@ model reads no images and their runs are unattended, so desktop work belongs in 
 attended session of the root profile. Use, checks and a fix per symptom:
 [hermes-computer-use.md](hermes-computer-use.md).
 
-### Faults that look healthy, and the job that repairs two of them
+### Faults that look healthy, and the job that repairs two of them and holds the board on low battery
 
 Some faults leave every status green and stop the work. Two have been seen on
 a work Mac, each silent until someone needed the thing:
@@ -196,8 +196,25 @@ a work Mac, each silent until someone needed the thing:
 **and no run is live in any company on the instance**, and repoints
 `/Applications/CuaDriver.app` at the driver Hermes selected (a real app there
 is left alone). Each repair is tried at most once in thirty minutes; a restart
-that did not help is left for a person. It touches no model, task, profile,
-gateway or configuration, and exits 1 while a fault remains.
+that did not help is left for a person. It touches no model, task, profile or
+gateway, and no configuration but the one key below, and exits 1 while a fault
+remains or the board is held.
+
+**Low battery.** When the private `config.json` sets
+`power_hold_below_percent` (a whole number from 1 to 99; absent means off),
+a Mac running on battery under that charge gets `kanban.max_spawn: 0` in the
+root Hermes config through `hermes config set`. The board's dispatcher reads
+that key every tick, so running workers finish and no new one starts;
+interactive chats are not held, as `hermes pause` would hold them. The job
+records the value it found in `monitor/power-hold.json` (written before the
+change, so a hold is never left without its record) and puts it back, or
+unsets the key, the first run it sees mains power. A value someone set during
+the hold is left as it is, and a `max_spawn: 0` set by someone else is never
+taken over. The job runs every ten minutes, so a hold can start up to ten
+minutes after the charge crosses the line. Why: on December 13, 2026 a wave
+started on mains outlasted the battery once the charger came off, and at 1%
+eighteen workers ended "crashed, exit 130"; the sleep job releases nothing
+after a power-off, which is not a sleep.
 
 ```sh
 python3 scripts/heal_work_stack.py                 # what it finds, and what it would do

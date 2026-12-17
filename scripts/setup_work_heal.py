@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install, or with --remove take away, a macOS job that runs heal_work_stack.py --apply every ten minutes.
-Dry run by default. The job repairs two faults only and only as that script describes; read its report first.
+Dry run by default. The job repairs two faults and, when config.json asks for it, holds new board work on low
+battery, only as that script describes; read its report first.
 
 The job runs copies kept in the private state folder, never files of this checkout. Run this again after a merge
 that changes the repair script or the audit it imports; with the job loaded it replaces the copies only."""
@@ -64,7 +65,8 @@ def main():
         subprocess.run(['launchctl','bootstrap',domain,str(target)],check=True)
     print(json.dumps({'applied':a.apply,'interval_seconds':INTERVAL,'report':str(state/'monitor/heal-latest.json'),'log':str(state/'logs/stack-heal.log'),'runs':str(state/'lib'/SCRIPTS[0]),
                      'scope':'Restarts the Paperclip service only when its program file was removed and no run is live on the instance; repoints the CuaDriver.app link. '
-                             'One attempt per fault in 30 minutes. No models, tasks, profiles, gateway or configuration.'}))
+                             'One attempt per fault in 30 minutes. With power_hold_below_percent in config.json, kanban.max_spawn 0 on battery under it, '
+                             'restored on mains power. No models, tasks, profiles or gateway.'}))
 
 
 if __name__=='__main__':main()
