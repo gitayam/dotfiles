@@ -3,9 +3,8 @@ all:
   children:
     my_servers:
       hosts:
-        proxmox-main:
-          ansible_host: 192.168.4.222
-          ansible_user: root
+        # proxmox-main (192.168.4.222) was retired; the colo host is only reachable
+        # over Tailscale (inventory/tailscale.yml).
         irregularchat-information:
           ansible_host: 192.168.4.4
           ansible_user: root

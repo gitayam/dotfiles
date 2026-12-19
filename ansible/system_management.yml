@@ -21,8 +21,13 @@
     custom_vars: "{{ lookup('file', 'inventory/custom/vars.yaml', errors='warn') | default('{}') | from_yaml }}"
     ssh_keys: "{{ custom_vars.ssh_keys | default([]) }}"
     log_path: "{{ custom_vars.log_path | default('/var/log/ansible_maintenance.log') }}"
-    search_path: "{{ custom_vars.search_path | default('/home') }}"
-    exclude_path: "{{ custom_vars.exclude_path | default('/home/discourse') }}"
+    # proxmox-main keeps everything on /datadrive; its /home is a symlink, which
+    # `find` does not descend, so the search would silently find nothing.
+    search_path: "{{ '/datadrive/home' if inventory_hostname == 'proxmox-main' else (custom_vars.search_path | default('/home')) }}"
+    exclude_path: "{{ '/datadrive/home/discourse' if inventory_hostname == 'proxmox-main' else (custom_vars.exclude_path | default('/home/discourse')) }}"
+    # Service inventory for allservices and services_drift_check. Point it at a
+    # private copy with -e services_inventory_file=/path/services.yaml.
+    services_inventory_file: "{{ playbook_dir }}/inventory/custom/services.yaml"
     authentik_version: "{{ custom_vars.authentik_version | default('2025.8.4') }}"
     ansible_become_pass: "{{ become_pass if user != 'root' else omit }}"
     ansible_user: "{{ user }}"
@@ -470,6 +475,15 @@
             path: /etc/apt/apt.conf.d/20auto-upgrades
             line: 'APT::Periodic::Unattended-Upgrade "1";'
             create: yes
+      # proxmox-main manages its firewall with raw iptables and a DOCKER-USER
+      # chain; enabling UFW there would break container networking.
+      when: inventory_hostname != 'proxmox-main'
+      tags: [privacy_security_config, fresh_install]
+
+    - name: Skip UFW privacy settings on proxmox-main
+      debug:
+        msg: "Skipped on proxmox-main: its firewall is raw iptables plus the DOCKER-USER chain, not UFW."
+      when: inventory_hostname == 'proxmox-main'
       tags: [privacy_security_config, fresh_install]
 
     - name: Manage system users
@@ -579,6 +593,14 @@
             docker image prune -f
           register: docker_cleanup
           changed_when: "'Total reclaimed space' in docker_cleanup.stdout"
+          # Volumes can be legitimately unattached on proxmox-main during a
+          # recovery; its weekly cron prunes images without --volumes instead.
+          when: inventory_hostname != 'proxmox-main'
+
+        - name: Skip the volume prune on proxmox-main
+          debug:
+            msg: "Skipped on proxmox-main: 'docker system prune --volumes' can delete data; the host's weekly cron prunes safely."
+          when: inventory_hostname == 'proxmox-main'
       tags: [docker_pull, docker]
 
     - name: Quick update single Docker Compose service
@@ -613,10 +635,17 @@
             msg: "{{ quick_update_result.stdout_lines }}"
       tags: [docker_quick]
 
+    - name: Refuse docker_compose_update on proxmox-main
+      debug:
+        msg: "Skipped on proxmox-main: docker_compose_update updates every compose file it finds and ignores the curated inventory. Use --tags allservices."
+      when: inventory_hostname == 'proxmox-main'
+      tags: [docker_compose_update, docker]
+
     - name: Recursively find Docker Compose files, excluding specified paths
       shell: "find {{ search_path }} -path {{ exclude_path }} -prune -o -type f \\( -name 'docker-compose.yml' -o -name 'docker-compose.yaml' \\) -print"
       register: docker_compose_files
       changed_when: false
+      when: inventory_hostname != 'proxmox-main'
       tags: [docker_compose_update, docker]
 
     - name: Pull and update Docker Compose services
@@ -681,6 +710,7 @@
         - name: Handle Docker Compose update failures
           debug:
             msg: "Some Docker Compose services failed to update. Check logs above for details."
+      when: inventory_hostname != 'proxmox-main'
       tags: [docker_compose_update, docker]
 
     #############################
@@ -969,9 +999,9 @@
     #############################
     - name: Load service inventory
       include_vars:
-        file: inventory/custom/services.yaml
+        file: "{{ services_inventory_file }}"
         name: service_inventory
-      tags: [custom, docker, allservices]
+      tags: [custom, docker, allservices, services_drift_check]
 
     - name: Update docker compose services from inventory
       block:
@@ -979,7 +1009,7 @@
           shell: |
             if [ -d "{{ item.path }}" ]; then
               cd "{{ item.path }}"
-              if [ -f docker-compose.yml ] || [ -f docker-compose.yaml ]; then
+              if [ -f docker-compose.yml ] || [ -f docker-compose.yaml ] || [ -f compose.yml ] || [ -f compose.yaml ]; then
                 echo "Updating {{ item.name }}..."
                 {% if item.needs_build | default(false) %}
                 # Build-based service
@@ -998,11 +1028,62 @@
               echo "⚠ Directory {{ item.path }} does not exist"
             fi
           loop: "{{ service_inventory.docker_compose_services }}"
+          # enabled = the service should be running (the drift check uses it too).
+          # mass_update: false = it has its own upgrade path (update script,
+          # release-note review, floating tags); upgrade it on its own.
           when:
             - item.enabled | default(false)
+            - item.mass_update | default(true)
           loop_control:
             label: "{{ item.name }}"
       tags: [custom, docker, allservices]
+
+    - name: List services left out of allservices (mass_update false)
+      debug:
+        msg: "{{ service_inventory.docker_compose_services | selectattr('enabled', 'defined') | selectattr('enabled') | rejectattr('mass_update', 'undefined') | rejectattr('mass_update') | map(attribute='name') | list }}"
+      tags: [custom, docker, allservices]
+
+    #############################
+    # Service inventory drift check (proxmox-main)
+    # Daily alert when the inventory and the host disagree
+    #############################
+    - name: Deploy the services inventory drift check
+      block:
+        - name: Install python3-yaml for the drift check
+          apt:
+            name: python3-yaml
+            state: present
+
+        - name: Install the drift check script
+          copy:
+            src: files/services-drift/services-inventory-drift-check.py
+            dest: /usr/local/bin/services-inventory-drift-check.py
+            mode: '0755'
+
+        - name: Install the inventory the drift check compares against
+          copy:
+            src: "{{ services_inventory_file }}"
+            dest: /etc/services-inventory.yaml
+            mode: '0644'
+
+        - name: Install the drift check systemd units
+          copy:
+            src: "files/services-drift/{{ item }}"
+            dest: "/etc/systemd/system/{{ item }}"
+            mode: '0644'
+          loop:
+            - services-inventory-drift-check.service
+            - services-inventory-drift-check.timer
+          register: drift_units
+
+        - name: Enable the drift check timer
+          systemd:
+            name: services-inventory-drift-check.timer
+            enabled: true
+            state: started
+            daemon_reload: "{{ drift_units.changed }}"
+      when: inventory_hostname == 'proxmox-main'
+      tags: [services_drift_check]
 
     #############################
     # Maintenance Tasks
@@ -1126,7 +1207,7 @@
             name: sshd
             state: restarted
           when: sshd_config_test.rc == 0
-      tags: [ssh_hardening, hardening, security]
+      tags: [ssh_hardening, hardening]
 
     - name: Set up fail2ban
       block:
@@ -1147,7 +1228,7 @@
               maxretry = 3
               bantime = 3600
           notify: Restart fail2ban
-      tags: [hardening, security]
+      tags: [hardening, fail2ban]
       
     - name: Configure system limits
       block:

@@ -7,9 +7,9 @@ This repo is **dual-purpose**:
 
 The two halves are independent. Local install runs `./install.sh` per platform; remote ops runs `ansible-playbook`.
 
-> ⚠️ **Check the target before any ansible run (verified 2026-11-09).**
-> - `ansible/inventory/tailscale.yml` points `proxmox-main` at `100.107.228.108`, which is **not on the current tailnet** (inventory unchanged since 2025-12-16).
-> - The online Proxmox is `100.87.20.88` (the johncloud colo host that `ai-coding-env` and the `host-upgrades` skill manage). Decide which machine you mean and fix the inventory deliberately; don't point this playbook at the colo host by accident.
+> ⚠️ **Check the target before any ansible run (verified 2026-12-19).**
+> - `proxmox-main` is the johncloud colo Proxmox at `100.87.20.88`; the default `tailscale.yml` points there (fixed 2026-12-19). The retired home-LAN box (`100.107.228.108` / `192.168.4.222`) is gone from every inventory.
+> - Its real service list is private: `~/Git/ai-coding-env/servers/johncloud/ansible/services.yaml`. Pass it with `-e services_inventory_file=...`; the public `custom/services.yaml` here is an outdated example. The upgrade runbook is in the same folder (`README.md`).
 > - Obelisk (`192.168.1.19`) was decommissioned on 2026-06-22. The Mac mini (`100.76.128.36`) is on the tailnet but usually offline. `ai-coding-env/scripts/` has no Mac mini or GCP relay scripts; those hosts are managed by hand.
 > - Bringing macOS hosts under ansible would need inventory plus a playbook (Homebrew/softwareupdate aren't in `system_management.yml`).
 
@@ -22,13 +22,13 @@ The two halves are independent. Local install runs `./install.sh` per platform; 
 **Inventory** (`ansible/inventory/`):
 | File | Hosts | Notes |
 |---|---|---|
-| `tailscale.yml` | `proxmox-main` (100.107.228.108) | Default — Tailscale-routed. **Address not on the tailnet as of 2026-11-09; see the warning above** |
-| `local_network.yml` | `proxmox-main` (192.168.4.222), `irregularchat-information` (192.168.4.4), `econ_proxmox` (192.168.4.164), `econ_matrix` (192.168.4.3) | LAN-direct |
-| `proxmox-upgrade.yml` | special-purpose for Proxmox OS upgrades | Different IP — read first before using |
-| `custom/services.yaml` | 47 docker-compose services, ~8 disabled | Drives the `docker_compose_update` task |
+| `tailscale.yml` | `proxmox-main` (100.87.20.88) | Default — Tailscale-routed |
+| `local_network.yml` | `irregularchat-information` (192.168.4.4), `econ_proxmox` (192.168.4.164), `econ_matrix` (192.168.4.3) | LAN-direct |
+| `proxmox-upgrade.yml` | `proxmox-main` (100.87.20.88) | Same host as `tailscale.yml` now; kept for old commands |
+| `custom/services.yaml` | Public example list (outdated) | `allservices` and `services_drift_check` read `services_inventory_file`, which defaults to this file; use the private list for proxmox-main |
 | `custom/vars.yaml` | `ssh_keys`, `log_path`, `search_path` (default `/home`), `exclude_path` (default `/home/discourse`), `authentik_version` | Required — see `vars.yaml.template` |
 
-**Live state notes** (verified 2026-11-09): the inventory's `proxmox-main` address is not on the tailnet, so `ansible <host> -m ping` will fail until the inventory is fixed; `irregularchat-information` has been intermittently offline (DNS-related — see `ansible/USAGE_GUIDE.md`). Always `ansible <host> -m ping` before anything heavy.
+**Live state notes** (verified 2026-12-19): `ansible proxmox-main -m ping` succeeds; `irregularchat-information` has been intermittently offline (DNS-related — see `ansible/USAGE_GUIDE.md`). Always `ansible <host> -m ping` before anything heavy.
 
 ### Task → tag mapping
 
@@ -230,3 +230,11 @@ Conventions it relies on (keep them when adding code):
 - Global rule: `~/.claude/rules/remote-ops-safety.md` — ARP test, IPv6 LLA SSH, multi-VPN routing
 - Global rule: `~/.claude/rules/docker-ops.md` — IPAM all-or-none, restart vs up -d
 - Sibling tooling: `~/Git/ai-coding-env/scripts/` — SSH-driven ops for the colo fleet (separate from this ansible)
+
+### proxmox-main guards (restored 2026-12-19)
+
+- `docker_compose_update` refuses to run there (it ignores the curated list); use `allservices`.
+- `allservices` updates services with `enabled: true` and no `mass_update: false`. The rest have their own upgrade path, given in each entry's `upgrade` field.
+- `docker_pull` skips `docker system prune --volumes` there; `privacy_security_config` (UFW) is skipped there.
+- `security` no longer runs SSH hardening or fail2ban; ask for `ssh_hardening` / `hardening` explicitly.
+- `--tags services_drift_check` deploys the daily drift check and the inventory it compares against. Re-run it after editing the service list.

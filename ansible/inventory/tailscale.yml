@@ -3,5 +3,8 @@ all:
     my_servers:
       hosts:
         proxmox-main:
-          ansible_host: 100.107.228.108
+          # The colo Proxmox (johncloud). 100.107.228.108, the retired home-LAN box,
+          # left the tailnet in 2026.
+          ansible_host: 100.87.20.88
+          ansible_python_interpreter: /usr/bin/python3
           ansible_user: root

@@ -1,0 +1,6 @@
+[Unit]
+Description=Detect drift between services.yaml inventory and actual host state
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/services-inventory-drift-check.py
