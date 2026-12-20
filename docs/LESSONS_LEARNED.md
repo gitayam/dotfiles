@@ -1,6 +1,6 @@
 # Lessons Learned: Dotfiles Development & Troubleshooting
 
-**Last Updated:** 2025-10-22
+**Last Updated:** 2026-12-19
 **Repository:** https://github.com/gitayam/dotfiles
 
 This document captures critical lessons learned, gotchas, and best practices discovered during the development and maintenance of this dotfiles repository. Use this as a reference when troubleshooting issues or implementing new features.
@@ -16,6 +16,7 @@ This document captures critical lessons learned, gotchas, and best practices dis
 5. [FFmpeg Best Practices](#ffmpeg-best-practices)
 6. [Python Integration](#python-integration)
 7. [Shell Function Design](#shell-function-design)
+8. [iPhone Mirroring](#iphone-mirroring)
 
 ---
 
@@ -524,6 +525,33 @@ my_function() {
 
 ---
 
+## iPhone Mirroring
+
+### One skill source, separate device checks
+
+Claude, Codex and local Hermes can read the same `vibe-coding/skills/iphone-use`
+directory. Use the [Mac link check](../macos/README.md#iphone-mirroring) to
+catch a stale checkout, private override or second Codex copy before installing.
+Keep the source checkout in place. Moving it can break all three links.
+
+Check each layer independently after setup.
+
+1. Verify the link and discover the skill in a new client session.
+2. If using Mirroir, check tool discovery and permissions in that client.
+   Keep broad Mac grants, phone captures and personal records out of dotfiles.
+3. With the owner's phone locked, verify a fresh full-size screen before input.
+   A connected status can coexist with a missing frame. Charging alone does
+   not verify a data connection or a backup.
+4. Verify the result on the device. If search fails, use the App Library
+   categories. For tasks, check the account and sharing, then read a title
+   in a medium full-width widget. An agenda preview may lag behind an edit.
+
+Record new, anonymized device findings in the shared checkout under
+`lessons-learned/iphone-use.md` and put repeatable steps in the matching skill
+reference. Keep machine setup issues here.
+
+---
+
 ## Common Debugging Techniques
 
 ### 1. Enable Debug Mode
@@ -573,6 +601,9 @@ shellcheck -x .zsh_functions
 ---
 
 ## Version History
+
+### 2026-12-19
+- Added Mac skill discovery and device verification checks for iPhone Mirroring.
 
 ### 2025-10-22: Video Format Compatibility & URL Handling
 - Added Signal/iOS/Android video format compatibility

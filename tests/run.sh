@@ -1105,6 +1105,8 @@ FAKE
 }
 check "hermes board doctor: report changes nothing; apply reassigns orphans, cleans titles, unblocks answers; ambiguous roles go to a person" board_doctor
 
+check "optional local iPhone skill links and conflict handling" python3 -I "$REPO/tests/test_iphone_skill.py"
+
 echo "== Setup dry runs"
 # Everything the setup asks comes first; after "Preferences saved" nothing may prompt.
 # Every answer must map to a menu entry: "Invalid choice" means numbering drifted.

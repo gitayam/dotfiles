@@ -70,6 +70,9 @@ The repository is organized into the following top-level directories:
     source ~/.zshrc
     ```
 
+On a Mac, you can also [link just the iPhone Mirroring skill](macos/README.md#iphone-mirroring)
+for local Claude, Codex or Hermes. Previewing the links requires no phone access.
+
 ## 🐍 Python & ☕ TypeScript/JavaScript
 
 The `python` and `typescript` directories contain more advanced, cross-platform scripts. These scripts are intended to be run directly and are not part of the shell configuration.
