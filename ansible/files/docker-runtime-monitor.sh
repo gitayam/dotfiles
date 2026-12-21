@@ -229,6 +229,8 @@ stop_exact_signal_orphan() {
 maybe_autoheal_signal() {
   [ "$SIGNAL_AUTOHEAL" = "true" ] || return 1
   autoheal_on_cooldown && return 1
+  # Ready with no unmanaged task: neither branch below can fire, so stay quiet.
+  [ "$internal_ready" -eq 1 ] && [ "$running_unmanaged_count" -eq 0 ] && return 1
   if signal_in_start_grace; then
     log "autoheal skipped: Signal deploy in progress or container started under ${SIGNAL_START_GRACE_SECONDS}s ago"
     return 1
