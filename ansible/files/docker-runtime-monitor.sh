@@ -30,6 +30,12 @@ SIGNAL_RESTART_FAILURE_LOG="${SIGNAL_COMPOSE_DIR}/signal-data/daemon-restart-fai
 STATE_DIR="/var/lib/docker-runtime-monitor"
 NOTIFY_REPEAT_SECONDS=3600
 AUTOHEAL_COOLDOWN_SECONDS=900
+# A container that just started is still booting: its readiness fails and the
+# old container's task can briefly look like an orphan. deploy.sh holds
+# SIGNAL_DEPLOY_LOCK while it works. Without this grace the monitor force-
+# recreated the bot right after deploys (11 times 2026-12-14..21).
+SIGNAL_START_GRACE_SECONDS="${SIGNAL_START_GRACE_SECONDS:-300}"
+SIGNAL_DEPLOY_LOCK="${SIGNAL_DEPLOY_LOCK:-/tmp/signal-bot-deploy.lock.d}"
 LOG_TAG="docker-runtime-monitor"
 
 # --- AI last-resort diagnosis (SHADOW MODE ONLY) ---
@@ -184,6 +190,15 @@ autoheal_on_cooldown() {
   [ $((now - last)) -lt "$AUTOHEAL_COOLDOWN_SECONDS" ]
 }
 
+signal_in_start_grace() {
+  [ -d "$SIGNAL_DEPLOY_LOCK" ] && return 0
+  local started epoch now
+  started=$(docker inspect -f '{{.State.StartedAt}}' "$SIGNAL_CONTAINER" 2>/dev/null) || return 1
+  epoch=$(date -d "$started" +%s 2>/dev/null) || return 1
+  now=$(date +%s)
+  [ $((now - epoch)) -lt "$SIGNAL_START_GRACE_SECONDS" ]
+}
+
 mark_autoheal() {
   date +%s >"$STATE_DIR/last-autoheal"
 }
@@ -214,6 +229,10 @@ stop_exact_signal_orphan() {
 maybe_autoheal_signal() {
   [ "$SIGNAL_AUTOHEAL" = "true" ] || return 1
   autoheal_on_cooldown && return 1
+  if signal_in_start_grace; then
+    log "autoheal skipped: Signal deploy in progress or container started under ${SIGNAL_START_GRACE_SECONDS}s ago"
+    return 1
+  fi
 
   # Never touch a broad split-brain event. The only automatic orphan cleanup
   # allowed is one exact Signal task and no other unmanaged running process.
