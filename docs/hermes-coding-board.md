@@ -4,8 +4,31 @@ The operator's cloud Hermes coding bot (Proxmox front end, broker and sandboxed 
 the coding guest, ship service for merge request, CI, merge and deploy) runs a Kanban
 board of planner, coder and reviewer profiles. Its code and runbooks live in
 `ai-coding-env`; this page keeps the orchestration lessons this Mac's operator needs.
-Public, generalised versions are vibe-coding `lessons-learned/hermes-agent.md` lessons
-73-110. The company work-Mac board is a separate setup: [company-hermes.md](company-hermes.md).
+See `lessons-learned/hermes-agent.md` in vibe-coding for the numbered public lessons.
+The [company work-Mac board](company-hermes.md) has its own setup.
+
+## Trace a waiting board from the workstation
+
+On the operator Mac, run `hermes-flow` first. Follow unfinished parents to the roots with the most downstream work. Counts overlap when two roots share a child. A card can still need a decision after its parent finishes. Check the current run's heartbeat, then compare the latest schedule reason with the existing patch, merge request and deployment job. A quiet board with zero blocked cards can still be waiting for review.
+
+| Command | What it tells you |
+|---|---|
+| `hermes-context` | Rolling 24-hour cache counters for the default Codex board profile and iteration stops across profiles. A step limit alone says nothing about free context. |
+| `hermes-resume claims --brief` | Refresh the configured Claims handoff. The other fixed mappings are `rss` and `tor`. Check the project and revision before acting. |
+| `hermes-resume claims --reuse --brief` | Reuse a summary under 15 minutes old for orientation. Cached CI is unknown. Use `--offline` separately for stale evidence. |
+| `hermes-ops board-projects .` | Confirm the project path used for cloning and the identifier the shipping tool accepts. They can differ. |
+
+The first three helpers are optional private tools. This repository does not install them. Check availability with `command -v`. If a helper is missing, inspect the board, current Git revision and CI directly.
+
+### Preserve a session across disconnects
+
+Inside the server checkout, use `dev-context save TASK --phase test` with a non-sensitive task slug when the private helper is installed. Preserve edits separately and record checks, pending writes and the next action on the card. Reattach to the same terminal and run `dev-context resume TASK` in the same worktree. Inspect the diff, index and untracked files. A checkpoint contains metadata only. Resolve unknown writes before retrying.
+
+For long investigations, compact after recording the handoff. Start fresh when the goal or account changes. Keep package caches unless storage measurements justify cleanup.
+
+### Documentation handoff
+
+After changing this workflow, check this runbook and any installer claims, the vibe-coding `orchestration-upkeep` skill and lessons, and IrregularChat `apps/wiki`. Start with the [server guide](https://irregularpedia.org/ai-ml/cloudflare-server-agent-stack/) and [handoff guide](https://irregularpedia.org/ai-ml/team-agent-memory-and-handoffs/). Record the checks, review links, installed version and published page separately in the private upkeep notes. Keep machine details out of shared guidance.
 
 ## Dispatch sizing (2026-11-20)
 
