@@ -8,6 +8,7 @@ are copied, no packages installed, and no services restarted by this script.
 import argparse
 import datetime
 import json
+import os
 from pathlib import Path
 import shutil
 import shlex
@@ -565,6 +566,16 @@ def sleep_compensate_notice(cfg):
             'workers instead of killing them on wake.')
 
 
+
+def managed_command(name,home):
+    """The copy setup manages in ~/.local/bin when it is there, else the first on PATH, else where it will be.
+
+    Asking PATH first made the private config depend on the caller's shell: on 2026-12-26 a run from a shell
+    without ~/.local/bin first would have pointed the stack at a global npm copy of paperclipai two releases old."""
+    managed=home/'.local/bin'/name
+    if managed.is_file() and os.access(managed,os.X_OK):return str(managed)
+    return shutil.which(name) or str(managed)
+
 def main():
     import yaml
     p=argparse.ArgumentParser(description=__doc__)
@@ -622,12 +633,12 @@ def main():
          'enterprise_org':a.enterprise_org,'claude_config_dir':str(claude_dir),
          'hermes':str(home/'.local/bin/hermes'),'claude':shutil.which('claude') or '/opt/homebrew/bin/claude',
          'orca':shutil.which('orca') or '/opt/homebrew/bin/orca',
-         'paperclip':shutil.which('paperclipai') or str(home/'.local/bin/paperclipai'),
+         'paperclip':managed_command('paperclipai',home),
          'paperclip_api_base':paperclip_base,'paperclip_context':str(state/'paperclip-context.json'),
          'decide_url':f'http://127.0.0.1:{a.decide_port}',
          'decide_key_file':str(state/'secrets/decide-api-key'),
          'harnesses':{'opencode':shutil.which('opencode') or '/opt/homebrew/bin/opencode',
-                      'vibe':shutil.which('vibe') or str(home/'.local/bin/vibe'),'dsh':DSH}}
+                      'vibe':managed_command('vibe',home),'dsh':DSH}}
     for name in ['role_models','auxiliary_models','delegation_model','kanban_auto_decompose',
                  'kanban_max_in_progress','kanban_max_in_progress_per_profile','role_max_turns',
                  'kanban_sleep_compensate','role_refuse_plugins','power_hold_below_percent',

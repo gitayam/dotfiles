@@ -107,6 +107,14 @@ an explicit source-file fix. Workspace-only setup does not change personal
 shell precedence. A model/version string alone does not distinguish two Hermes
 installs; inspect `hermes --version`'s install directory and runtime too.
 
+The private config names the commands the stack starts. For `paperclipai` and
+`vibe`, setup writes the managed copy in `~/.local/bin` whenever it exists, and
+asks `PATH` only when it does not; before December 26 it asked `PATH` first, so
+a run from a shell without the managed block found a global npm `paperclipai`
+two releases older than the managed one. If the block is missing (check with
+`zsh -ic 'command -v hermes'`), the main installer's dry run lists it as a
+`.zshrc` write: apply it with a backup rather than adding the line by hand.
+
 On the company-only work Mac, provision specialist profiles and project boards:
 
 ```sh

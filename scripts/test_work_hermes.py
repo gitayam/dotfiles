@@ -38,7 +38,7 @@ def private_config(root,**extra):
                 enterprise_org='test-org',routes=ROUTES,decide_url='http://127.0.0.1:8137',**extra)
 
 
-def planned_writes(script,root,private,args=()):
+def planned_writes(script,root,private,args=(),which=lambda name:None):
     """Run a setup script's main() without --apply; return what it would write, by path under root."""
     source=root/'private.json';source.write_text(json.dumps(private));planned={}
     def record(path,content,apply,mode=0o600):
@@ -47,7 +47,7 @@ def planned_writes(script,root,private,args=()):
     serializer=types.SimpleNamespace(safe_load=json.loads,
         safe_dump=lambda data,sort_keys=True:json.dumps(data,sort_keys=sort_keys))
     with patch.dict(sys.modules,{'yaml':serializer}),patch.object(Path,'home',return_value=root/'home'),\
-         patch.object(setup.shutil,'which',return_value=None),patch.object(setup,'write',record),\
+         patch.object(setup.shutil,'which',side_effect=which),patch.object(setup,'write',record),\
          patch.object(desktop,'write',record),patch.object(sys,'argv',['setup','--from-config',str(source),*args]),\
          redirect_stdout(io.StringIO()):
         script.main()
@@ -417,6 +417,25 @@ class WorkRoutes(unittest.TestCase):
                 for cfg in (raised,absent):
                     for p in cfg['providers'].values():p.pop('request_timeout_seconds')
                 self.assertEqual(raised,absent)
+
+    def test_managed_commands_win_over_another_copy_first_on_path(self):
+        # 2026-12-26: PATH found a global npm paperclipai two releases older than the managed copy before
+        # ~/.local/bin, so the private config depended on the shell setup was run from.
+        stray=lambda name:'/stray/bin/'+name
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();managed=root/'home/.local/bin'
+            commands=lambda run:(lambda cfg:(cfg['paperclip'],cfg['harnesses']['vibe']))(json.loads(run[PRIVATE]))
+            # Without a managed copy, the first on PATH is still used.
+            self.assertEqual(commands(planned_writes(setup,root,private_config(root),which=stray)),
+                             ('/stray/bin/paperclipai','/stray/bin/vibe'))
+            managed.mkdir(parents=True)
+            for name in ['paperclipai','vibe']:
+                (managed/name).write_text('#!/bin/sh\n');(managed/name).chmod(0o755)
+            self.assertEqual(commands(planned_writes(setup,root,private_config(root),which=stray)),
+                             (str(managed/'paperclipai'),str(managed/'vibe')))
+            # A managed path that is not executable does not count.
+            (managed/'vibe').chmod(0o644)
+            self.assertEqual(commands(planned_writes(setup,root,private_config(root),which=stray))[1],'/stray/bin/vibe')
 
     def test_route_request_timeouts_refuse_anything_but_known_routes_and_whole_seconds(self):
         workspace=Path('/tmp/company')
