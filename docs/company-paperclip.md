@@ -376,7 +376,9 @@ long on a model server where every turn of the session took 39 to 79 seconds.
 The wait is therefore 180 seconds (`PREDECESSOR_WAIT_SECONDS`): one closing
 turn at the role's 120 second request timeout, and the exit. A predecessor
 still closing after that is refused as before and Paperclip starts the phase
-again. The wait is part of the pinned launcher, so changing it is a contract
+again. A route whose timeout `route_request_timeout_seconds` raises past that
+(see company-hermes.md) can hold a closing turn longer than the wait; the
+refusal still keeps one writer, at the cost of a phase started again. The wait is part of the pinned launcher, so changing it is a contract
 change with its own acceptance.
 
 The same battery on Hermes 0.23.5, November 28, on an idle board with nothing
