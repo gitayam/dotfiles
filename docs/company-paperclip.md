@@ -61,13 +61,14 @@ repeated the acceptance on it the same hour, and the receipt names that
 revision. The Desktop app installed 0.23.6 on December 3; the acceptance run
 that day did not pass, and 0.23.6 was accepted on December 4, once the
 launcher kept its runs from going silent. The Desktop app then installed
-1.0.0 (December 8), 1.0.3 (December 12) and 1.0.6 (December 17). Two of those
+1.0.0 (December 8), 1.0.3 (December 12), 1.0.6 (December 17), 1.0.7 and
+1.0.8 (December 22). Two of those
 updates put catalog default plugins into the three role profiles (QQ and
 WeChat gateways with 1.0.0, a Gemini model provider with 1.0.6), as a catalog
 change had on December 7 without an update (a mobile-app connector); each
 changed a pinned role config. The roles now refuse them
-(`role_refuse_plugins`, [company-hermes.md](company-hermes.md)), and 1.0.6 was
-accepted on December 17. The Desktop app starts a Hermes update only from
+(`role_refuse_plugins`, [company-hermes.md](company-hermes.md)). 1.0.6 was
+accepted on December 17 and 1.0.8 on December 26; 1.0.7 was never accepted. The Desktop app starts a Hermes update only from
 its update control (**Update now** or **Restart to update**), never on its
 own; the update receipts say `initiator: desktop` for those. The audit's
 `hermes_runtime_accepted` fails within one monitor cycle of any update, and
@@ -504,6 +505,28 @@ the server stored it five times, the longest stretch with no stored output was
 thousand commits between the two receipts; the source read was limited to what
 the launcher and the helpers rely on (the `chat` flags, the ephemeral prompt
 variable, the session columns), and the rest is accepted by the battery.
+
+December 26, Hermes 1.0.8, installed by the Desktop app on December 22 with no
+operator. The update moved each role's `_config_version` from 59 to 60; the
+roles were re-enrolled on December 25 with a 300 second request timeout for
+the z1 route (pull request 127), and the contract is byte-identical to the one
+accepted on December 4 and 17. A read-only preflight first checked nineteen
+conditions: the Paperclip version and its acceptance helper, the contract and
+role hashes, idle agents, no run live in Paperclip and no card running on any
+board, the graph project's workspace, the oracle against its controls, and
+that the audit reads the installed runtime. The battery then passed whole from
+16:27, with no attempt set aside: a coding worker took 49 to 90 seconds and an
+analysis worker 97 to 117, each exiting 3 to 6 seconds after its Done; the
+cancellation left no late marker; the final graph went through normal intake,
+46 to 92 seconds a phase, and repeating the finished request started nothing.
+Eleven native runs were counted. **No run lasted five minutes, so the line was
+not exercised again;** the longest stretch with no stored output was 60
+seconds. The source read covered the 2,578 commits from 1.0.6 to 1.0.8 as far
+as the launcher and the helpers rely on them: every `chat` flag, the nine
+`HERMES_*` variables, the session columns, plugin gating and lazy installs
+are still read the same way, and Paperclip itself did not change. The audit
+read 35 of 35 afterwards. A server restart with a run live and the automatic
+continuation of an interrupted task were not exercised on this runtime.
 
 #### A run that says nothing for five minutes
 
