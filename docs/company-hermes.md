@@ -308,6 +308,22 @@ run with it. A task's native `--max-runtime`
 is the separate whole-worker cap; set it and `--max-retries 1` for one attempt.
 Large assignments need bounded milestones or an explicit profile budget change.
 
+Each route's provider entry carries `request_timeout_seconds`: how long Hermes
+waits for the route's first byte. Past it the call fails, the session moves to its
+fallback route (the local model) and keeps it until the turn ends, and a board card
+is one turn. The default is 120 seconds. The private input
+`route_request_timeout_seconds` (for example `{"1": 300}`; route keys `local`,
+`1`, `2`; whole numbers from 30 to 1800) sets it for a route in the root config
+and every role, the `z1` and `z2` aliases included. Measured on 2026-12-24: on the
+four days before, server1's first byte never took more than 16 seconds; that day
+it queued for up to 118 seconds, calls past 120 failed, and 8 of the 9 developer
+sessions moved to the local model (median call 84 seconds, server1's 19); five of
+their cards ran out of time there. A change rewrites each role's `config.yaml`, which the
+Paperclip qualification pins, so plan the acceptance run with it. Read the
+profiles' `logs/agent.log` (`API call failed ... APITimeoutError` and calls with
+`provider=local`) to see whether it is needed; what it does not show is how long
+server1 would have taken for the calls that failed.
+
 Hermes installs and enables every catalog plugin marked default in every profile,
 once, at the first start after the catalog or the release changes. Between
 2026-12-07 and 2026-12-17 the three roles received four that way (a mobile-app

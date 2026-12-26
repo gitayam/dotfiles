@@ -187,6 +187,25 @@ def role_max_turns(cfg):
     return limits
 
 
+DEFAULT_REQUEST_TIMEOUT_SECONDS=120
+
+
+def route_request_timeouts(cfg):
+    """Validated private request timeouts per route: {} when the key is absent.
+
+    Hermes waits this long for a route's first answer; past it the call fails and the
+    session moves to its fallback route until the turn ends, and a board card is one
+    turn. A route named here gets that many seconds in the root and every role config;
+    a route not named keeps 120. A change rewrites each role's config.yaml, which the
+    Paperclip qualification pins: plan a new acceptance run.
+    """
+    timeouts=cfg.get('route_request_timeout_seconds',{})
+    if not isinstance(timeouts,dict) or set(timeouts)-set(cfg.get('routes',{})) or any(
+            isinstance(v,bool) or not isinstance(v,int) or not 30<=v<=1800 for v in timeouts.values()):
+        raise ValueError('route_request_timeout_seconds must map known routes to whole numbers of seconds from 30 to 1800.')
+    return timeouts
+
+
 def model_policy(cfg):
     """Validate explicit private assignments before any configuration is written."""
     delegated=cfg.get('delegation_model')
@@ -206,6 +225,7 @@ def model_policy(cfg):
     for name in ['kanban_max_in_progress','kanban_max_in_progress_per_profile']:
         kanban_limit(cfg,name)
     role_max_turns(cfg)
+    route_request_timeouts(cfg)
     roles=cfg.get('role_models',{})
     auxiliary=cfg.get('auxiliary_models',{})
     for values,known in [(roles,COMPANY_ROLES),(auxiliary,set(SLOTS))]:
@@ -283,7 +303,7 @@ def kanban_limit(cfg,name):
     return value
 
 
-def hermes_config(existing, routes, workspace, default='local', company_roles=False, auxiliary_models=None, delegation_model=None, auto_decompose=True, kanban_max_in_progress=2, kanban_max_in_progress_per_profile=1):
+def hermes_config(existing, routes, workspace, default='local', company_roles=False, auxiliary_models=None, delegation_model=None, auto_decompose=True, kanban_max_in_progress=2, kanban_max_in_progress_per_profile=1, request_timeouts=None):
     cfg = dict(existing)
     if not isinstance(auto_decompose,bool):
         raise ValueError('kanban_auto_decompose must be true or false.')
@@ -292,6 +312,7 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
         if kanban_limit({name:value},name) is None:
             raise ValueError(f'{name} must be a whole number from 1 to {MAX_KANBAN_IN_PROGRESS}.')
     _,auxiliary_models=model_policy({'routes':routes,'auxiliary_models':{} if auxiliary_models is None else auxiliary_models})
+    timeouts=route_request_timeouts({'routes':routes,'route_request_timeout_seconds':{} if request_timeouts is None else request_timeouts})
     provider = lambda key: {'1':'server1','2':'server2'}.get(key,key)
     if default not in {'local','1'} or routes[default]['context']<65536:
         raise ValueError('Hermes main routing requires an approved route with at least 64K context.')
@@ -307,7 +328,8 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
     fallback=[route_entry(key) for key in ['local','1'] if key!=default and routes[key]['context']>=65536]
     cfg['model'] = {'provider':provider(default),'default':routes[default]['model']}
     cfg['providers'] = {provider(key): {'name':provider(key),'base_url':r['url'],'api_key':'selfhosted',
-        'api_mode':'chat_completions','model':r['model'],'request_timeout_seconds':120,
+        'api_mode':'chat_completions','model':r['model'],
+        'request_timeout_seconds':timeouts.get(key,DEFAULT_REQUEST_TIMEOUT_SECONDS),
         'models':{r['model']:{'context_length':r['context'],'supports_vision':key=='local'}}}
         for key,r in routes.items()}
     for old,new in [('z1','server1'),('z2','server2')]:
@@ -608,7 +630,8 @@ def main():
                       'vibe':shutil.which('vibe') or str(home/'.local/bin/vibe'),'dsh':DSH}}
     for name in ['role_models','auxiliary_models','delegation_model','kanban_auto_decompose',
                  'kanban_max_in_progress','kanban_max_in_progress_per_profile','role_max_turns',
-                 'kanban_sleep_compensate','role_refuse_plugins','power_hold_below_percent']:
+                 'kanban_sleep_compensate','role_refuse_plugins','power_hold_below_percent',
+                 'route_request_timeout_seconds']:
         if name in saved:cfg[name]=saved[name]
     if a.sleep_compensate:cfg['kanban_sleep_compensate']=True
     _,auxiliary_models=model_policy(cfg)
@@ -665,7 +688,8 @@ def main():
         delegation_model=cfg.get('delegation_model'),
         auto_decompose=cfg.get('kanban_auto_decompose',True),
         kanban_max_in_progress=cfg.get('kanban_max_in_progress',2),
-        kanban_max_in_progress_per_profile=cfg.get('kanban_max_in_progress_per_profile',1)),sort_keys=False),a.apply)
+        kanban_max_in_progress_per_profile=cfg.get('kanban_max_in_progress_per_profile',1),
+        request_timeouts=cfg.get('route_request_timeout_seconds')),sort_keys=False),a.apply)
     # Scope the hook on the personal Mac; the work Mac permits approved routes in every directory.
     hook={'type':'command','command':str(state/'bin/work-ai')+' hook'}
     for cd in {home/'.claude',claude_dir}:

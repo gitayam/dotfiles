@@ -389,6 +389,47 @@ class WorkRoutes(unittest.TestCase):
             for role in ['zf-planner','zf-reviewer']:
                 self.assertEqual(runs['raised'][f'hermes/profiles/{role}/config.yaml'],runs['absent'][f'hermes/profiles/{role}/config.yaml'])
 
+    def test_route_request_timeouts_change_only_the_named_route_and_survive_a_refresh(self):
+        # 2026-12-24: server1 queued requests for up to 118 s before its first byte; calls past the fixed 120 s
+        # failed, and each card moved to the slower local model until it ended (a board card is one turn).
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            saved={key:planned_writes(setup,root,private_config(root,**extra))
+                   for key,extra in [('absent',{}),('raised',{'route_request_timeout_seconds':{'1':300}})]}
+            self.assertNotIn('route_request_timeout_seconds',json.loads(saved['absent'][PRIVATE]))
+            self.assertEqual(json.loads(saved['raised'][PRIVATE])['route_request_timeout_seconds'],{'1':300})
+            # A refresh starts from the private config the previous run saved.
+            self.assertEqual(planned_writes(setup,root,json.loads(saved['raised'][PRIVATE])),saved['raised'])
+            timeouts=lambda cfg:{name:p['request_timeout_seconds'] for name,p in cfg['providers'].items()}
+            self.assertEqual(timeouts(json.loads(saved['absent'][ROOT])),
+                             {'local':120,'server1':120,'server2':120,'z1':120,'z2':120})
+            self.assertEqual(timeouts(json.loads(saved['raised'][ROOT])),
+                             {'local':120,'server1':300,'server2':120,'z1':300,'z2':120})
+            for path in [ROOT,'hermes/skills/autonomous-ai-agents/company-coding-stack/SKILL.md']:
+                (root/path).parent.mkdir(parents=True,exist_ok=True);(root/path).write_bytes(saved['absent'][path])
+            runs={key:planned_writes(desktop,root,json.loads(run[PRIVATE])) for key,run in saved.items()}
+            for role in desktop.ROLES:
+                role_cfg=lambda key:json.loads(runs[key][f'hermes/profiles/{role}/config.yaml'])
+                self.assertEqual(timeouts(role_cfg('absent')),{'local':120,'server1':120,'server2':120,'z1':120,'z2':120})
+                self.assertEqual(timeouts(role_cfg('raised')),{'local':120,'server1':300,'server2':120,'z1':300,'z2':120})
+                # Nothing else in a role changes, so an absent input leaves the pinned bytes as they were.
+                raised,absent=role_cfg('raised'),role_cfg('absent')
+                for cfg in (raised,absent):
+                    for p in cfg['providers'].values():p.pop('request_timeout_seconds')
+                self.assertEqual(raised,absent)
+
+    def test_route_request_timeouts_refuse_anything_but_known_routes_and_whole_seconds(self):
+        workspace=Path('/tmp/company')
+        self.assertEqual(setup.route_request_timeouts(dict(routes=ROUTES)),{})
+        self.assertEqual(json.dumps(hermes_config({},ROUTES,workspace)),json.dumps(hermes_config({},ROUTES,workspace,request_timeouts={})))
+        for bad in [{'1':29},{'1':1801},{'1':'300'},{'1':True},{'1':300.0},{'1':None},{'z1':300},{'server1':300},[],'300',None]:
+            with self.assertRaisesRegex(ValueError,'route_request_timeout_seconds must map known routes'):
+                model_policy(dict(routes=ROUTES,route_request_timeout_seconds=bad))
+            if isinstance(bad,dict):
+                with self.assertRaisesRegex(ValueError,'route_request_timeout_seconds must map known routes'):
+                    hermes_config({},ROUTES,workspace,request_timeouts=bad)
+        self.assertEqual(worker_config({},ROUTES,workspace,'1',request_timeouts={'local':240})['providers']['local']['request_timeout_seconds'],240)
+
     def test_role_step_limits_win_over_a_profile_value_and_refuse_bad_input(self):
         workspace=Path('/tmp/company')
         kept=worker_config({'agent':{'max_turns':24}},ROUTES,workspace,'local')

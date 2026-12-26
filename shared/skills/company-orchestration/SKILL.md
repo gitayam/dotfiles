@@ -159,7 +159,17 @@ board a worker alone made 2.9 turns a minute and one among eleven or more made
 0.6, so a card took about five times as long in a wave that wide, while the
 board as a whole made about two and a half times the turns. Size the time limit
 for the width the wave will run at, and compare two windows before changing a
-limit: the model server has other users. Have the worker write
+limit: the model server has other users. A card is one Hermes turn: once a model
+call waits longer than the route's request timeout for its first byte (120 seconds
+unless the private input `route_request_timeout_seconds` raises it), the worker
+moves to its fallback route, the local model, and stays there until the card
+ends. On the measured board, with server1 queued for up to 118 seconds before its
+first byte, 8 of the 9 developer sessions of a day moved to the local model (its
+median call 84 seconds against server1's 19) and five of their cards ran out of
+time. Before releasing
+another wave, read whether workers fell back (`provider=local` in the profile's
+`logs/agent.log`) and raise the timeout for that route rather than the runtime
+limit. Have the worker write
 its file through a here-document whose delimiter is quoted (`<<'EOF'`) and put
 single quotes round a search pattern that holds backticks: inside double quotes
 and inside a bare here-document the shell runs them as commands. On the measured
