@@ -26,6 +26,47 @@ Inside the server checkout, use `dev-context save TASK --phase test` with a non-
 
 For long investigations, compact after recording the handoff. Start fresh when the goal or account changes. Keep package caches unless storage measurements justify cleanup.
 
+### Read decision advice before intervening
+
+Use **Desk → Health → Clef decisions** to see which role a new request might need.
+The signed queue write happens first. A replay of an existing request skips inference.
+Clef Flash suggests a coder, planner, reviewer or human escalation. Clef 2 gives a
+second opinion on uncertainty, possible approval requirements, missing coding
+criteria, low confidence or an unexpected recommendation. For a disagreement or
+an uncertain write, inspect the original request and delivery receipt. A model
+vote never authorizes a retry, reassignment, merge or closure.
+
+Only the request kind and four flags reach Workers AI. Desk derives uncertainty,
+authority, acceptance criteria and artifact presence from the title and instructions.
+Keep sensitive material out of the queue itself. The separate AnyJev board classifier
+uses bounded card text locally to explain stops. A synthetic check passing in Desk
+says nothing about whether a real card ran or a local model endpoint is available.
+
+**Verify the setup**
+
+1. In the private Desk Worker project, retain Access and the private R2 binding
+   `BOX`. Bind Workers AI as `AI`, set `CLEF_MODE` to `shadow`, and configure
+   the five-minute cron. Run `node decision-test.mjs` and `wrangler deploy --dry-run`
+   before an approved deployment. Dotfiles installs none of these services.
+2. Refresh Health and check the latest synthetic result against the expected role.
+   A conditional reservation admits one synthetic pair per six-hour UTC slot.
+   Check live disagreements against **paired** requests only. If the panel is absent,
+   check the health snapshot, active Worker version, bindings and cron before
+   submitting anything. A quiet queue needs no test card.
+3. For the separate server benchmarks, run `command -v hermes-eval-status` on the
+   evaluation host. If installed, run `hermes-eval-status` there. Compare planned,
+   answered and correct cases, unsafe approvals, reversed choices and board
+   disagreements. A missing self-hosted Clef catalog entry leaves that test pending.
+   The Cloudflare checks can still run with the Mac offline.
+
+**Pause or recover.** The Worker reserves both calls up front against a $0.50
+monthly estimate. Pending or failed calls retain their reservation. This limit
+covers only this integration. If paused, inspect the reserved amount, invalid
+responses and consecutive failures. Preserve the ledger. To stop new Desk calls,
+deploy `CLEF_MODE` set to `off` through the same reviewed path and refresh Health.
+The server benchmarks have a separate hold. See the
+[decision model setup and test guide](https://irregularpedia.org/ai-ml/decision-models-for-agent-routing/).
+
 ### Documentation handoff
 
 After changing this workflow, check this runbook and any installer claims, the vibe-coding `orchestration-upkeep` skill and lessons, and IrregularChat `apps/wiki`. Start with the [server guide](https://irregularpedia.org/ai-ml/cloudflare-server-agent-stack/) and [handoff guide](https://irregularpedia.org/ai-ml/team-agent-memory-and-handoffs/). Record the checks, review links, installed version and published page separately in the private upkeep notes. Keep machine details out of shared guidance.
