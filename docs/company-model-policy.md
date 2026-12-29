@@ -143,8 +143,8 @@ workflow is authorized. Never assign Hermes a Paperclip task that calls itself.
 
 ## Refusal-removed models for single tasks
 
-Muse Glimmer 1.5 30B Heretic (server2, and a bf16 build on inference-server-4) and
-Qwen 4 Abliterated (on inference-server-4) are builds whose refusals were removed.
+Muse Glimmer 1.5 30B Heretic (server2, and a bf16 build on gpu-host-4) and
+Qwen 4 Abliterated (on gpu-host-4) are builds whose refusals were removed.
 Use one for a single task a standard model refuses, such as analysing or drafting
 adversary messaging for training and red-team work, by pinning that card's model and
 provider ([how](company-hermes.md#one-task-on-a-refusal-removed-model)). Do not make
@@ -154,7 +154,7 @@ one a role's or the workspace's default for that reason.
   would review a worker's claim.
 - Origin differs: Qwen 4 is a Chinese-origin model and Muse Glimmer a US-origin one.
   Check the project's `ai-policy` before sending its material to either.
-- inference-server-4 is a test and coding host, not a production service: expect it
+- gpu-host-4 is a test and coding host, not a production service: expect it
   to change or be down, and do not leave work that depends on it unattended.
 
 ## Native subagents and compatibility

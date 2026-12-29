@@ -110,16 +110,16 @@ An extra route is any other key: lowercase letters, digits and hyphens, and not
 whole `context` and an `http://` or `https://` `url` whose path is `/v1`; `vision`
 (true or false) is optional, so set it only for an engine whose image input has been
 checked. The installer keeps an extra route as given and stops with an error when a
-field is wrong. inference-server-4 is a test and coding host on the tailnet (no
+field is wrong. gpu-host-4 is a test and coding host on the tailnet (no
 tunnel, no key) whose engines have 1,048,576 tokens; beside `local`, `1` and `2`:
 
 ```json
-"is4-muse":    {"name": "inference-server-4 Muse Glimmer stock", "model": "muse-glimmer-1.5-30b-stock",
-                "context": 1048576, "url": "http://<inference-server-4>:8031/v1", "vision": true},
-"is4-heretic": {"name": "inference-server-4 Muse Glimmer Heretic bf16", "model": "muse-glimmer-1.5-30b-heretic-bf16",
-                "context": 1048576, "url": "http://<inference-server-4>:8030/v1"},
-"is4-qwen":    {"name": "inference-server-4 Qwen 4 Abliterated", "model": "qwen4-35b",
-                "context": 1048576, "url": "http://<inference-server-4>:8025/v1"}
+"is4-muse":    {"name": "gpu-host-4 Muse Glimmer stock", "model": "muse-glimmer-1.5-30b-stock",
+                "context": 1048576, "url": "http://<gpu-host-4>:8031/v1"},
+"is4-heretic": {"name": "gpu-host-4 Muse Glimmer Heretic bf16", "model": "muse-glimmer-1.5-30b-heretic-bf16",
+                "context": 1048576, "url": "http://<gpu-host-4>:8030/v1"},
+"is4-qwen":    {"name": "gpu-host-4 Qwen 4 Abliterated", "model": "qwen4-35b",
+                "context": 1048576, "url": "http://<gpu-host-4>:8025/v1"}
 ```
 
 Every route's address, built-in or extra, must be on company hardware: loopback

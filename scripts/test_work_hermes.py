@@ -969,7 +969,7 @@ class ConfiguredRoutes(unittest.TestCase):
     # Company inference stays on company hardware: loopback, the tailnet, a *.ts.net or a MagicDNS short name.
     ON_COMPANY=['http://127.0.0.2:8000/v1','http://[::1]:8080/v1','http://localhost:8080/v1','http://100.64.0.4:8031/v1',
                 'http://100.127.255.254/v1','http://[fd7a:115c:a1e0::4]:8031/v1','https://gpu-host.tail0000.ts.net/v1',
-                'http://inference-server-4:8031/v1','http://gpu-host-2:8000/v1']
+                'http://gpu-host-4:8031/v1','http://gpu-host-2:8000/v1']
     OFF_COMPANY=['https://example.com/v1','https://api.example.com/v1','http://192.0.2.4:8031/v1','http://8.8.8.8/v1',
                  'http://134744072:8031/v1','http://0x8080808/v1','http://[2001:db8::1]:8000/v1','http://100.128.0.1/v1',
                  'http://[::ffff:127.0.0.1]/v1','http://gpu-host.ts.net.example.com/v1','http://ts.net/v1']
