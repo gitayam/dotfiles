@@ -356,5 +356,21 @@ class Enrollment(unittest.TestCase):
             else:changed['fallback_providers']=[{'provider':'server2','model':routes['2']['model']}]
             with self.subTest(mutation=mutation),self.assertRaises(ValueError):validate_routing(cfg,changed)
 
+    def test_extra_route_providers_pass_and_hermes_routes_decide_which_routes_carry_calls(self):
+        routes={key:{'name':key,'url':url,'model':model,'context':context}
+                for key,url,model,context in [('local','http://127.0.0.1:8080/v1','gemma-4-26b-a4b',131072),
+                    ('1','http://127.0.0.1:8001/v1','glm-5.3-flash',262144),
+                    ('2','http://127.0.0.1:8002/v1','muse-glimmer-1.5-30b-heretic',131072),
+                    ('is4-muse','http://192.0.2.4:8031/v1','muse-glimmer-1.5-30b-stock',1048576)]}
+        cfg={'routes':routes};listed=['local','1','2','is4-muse']
+        # Every route is a provider in the config; only the listed ones carry calls.
+        validate_routing(cfg,hermes_config({},routes,Path('/tmp/company')))
+        wide=hermes_config({},routes,Path('/tmp/company'),hermes_routes=listed)
+        self.assertEqual([e['provider'] for e in wide['fallback_providers']],['server1','server2','is4-muse'])
+        validate_routing(dict(cfg,hermes_routes=listed),wide)
+        with self.assertRaisesRegex(ValueError,'outside the approved full-context routes'):validate_routing(cfg,wide)
+        short=dict(routes,**{'2':dict(routes['2'],context=49152)})
+        with self.assertRaisesRegex(ValueError,'below'):validate_routing({'routes':short,'hermes_routes':listed},wide)
+
 
 if __name__=='__main__':unittest.main()

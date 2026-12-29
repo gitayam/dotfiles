@@ -15,7 +15,7 @@ import urllib.request
 import re
 import uuid
 
-from setup_work_hermes import write,link,company_skill
+from setup_work_hermes import write,link,company_skill,hermes_route_keys
 from work_paperclip_graph import locked
 
 LABELS={'zf-planner':('Hermes Planner','cto'),'zf-developer':('Hermes Developer','engineer'),
@@ -55,11 +55,14 @@ def enroll_project(project_id,company_id,workspace,api,apply):
 
 
 def validate_routing(cfg,c):
-    aliases={'local':'local','server1':'1','z1':'1','server2':'2','z2':'2'}
+    # An extra private route's provider is named by its key; only hermes_routes may carry a call.
+    aliases={'local':'local','server1':'1','z1':'1','server2':'2','z2':'2',
+             **{k:k for k in cfg['routes'] if k not in {'local','1','2'}}}
+    allowed=hermes_route_keys(cfg)
     def check_entry(entry):
         p=entry.get('provider');k=aliases.get(p);m=entry.get('model') or entry.get('default')
         if p not in c.get('providers',{}):raise ValueError('A runtime provider definition is missing.')
-        if k not in {'local','1'} or cfg['routes'][k]['context']<65536 or m!=cfg['routes'][k]['model']:
+        if k not in allowed or m!=cfg['routes'][k]['model']:
             raise ValueError('A runtime model-backed call is outside the approved full-context routes.')
         if entry.get('base_url',cfg['routes'][k]['url']).rstrip('/')!=cfg['routes'][k]['url'].rstrip('/'):
             raise ValueError('A runtime entry overrides its approved inference endpoint.')
