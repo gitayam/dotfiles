@@ -158,8 +158,12 @@ prints the model turns a minute the board made at each width. On the measured
 board a worker alone made 2.9 turns a minute and one among eleven or more made
 0.6, so a card took about five times as long in a wave that wide, while the
 board as a whole made about two and a half times the turns. Size the time limit
-for the width the wave will run at, and compare two windows before changing a
-limit: the model server has other users. A card is one Hermes turn: once a model
+for the width the wave will run at, and compare two windows that share no run
+before changing a limit (`--since-hours 140 --until-hours 70` is the 70 hours
+before `--since-hours 70`): the model server has other users. On the measured
+board two such windows topped out at 7.8 and 8.6 turns a minute whatever the
+width past seven, and the one wave that ran thirteen or more at once lost 6 of
+21 runs to their time limits. A card is one Hermes turn: once a model
 call waits longer than the route's request timeout for its first byte (120 seconds
 unless the private input `route_request_timeout_seconds` raises it), the worker
 moves to its fallback route, the local model, and stays there until the card

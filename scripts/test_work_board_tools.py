@@ -241,6 +241,31 @@ class BoardReport(unittest.TestCase):
             report.main(["--hermes-home", self.home, "--since-hours", "1"], now=4000)
         self.assertIn("Board work, runs started in the last 1 h: 2 cards", out.getvalue())
 
+    def test_until_ends_the_window_so_a_second_window_shares_no_run_with_the_first(self):
+        board = report.open_ro(os.path.join(self.home, "kanban", "boards", "work", "kanban.db"))
+        lookup = report.session_reader(self.facts)
+        earlier = report.summarise(report.load(board, since=140, until=400), self.facts, lookup)
+        before = report.summarise(report.load(board, until=150), self.facts, lookup)
+        lookup.close()
+        board.close()
+        self.assertEqual((earlier["runs_total"], earlier["worker_runs"], earlier["cards_total"]), (2, 2, 2))   # the runs of 150 and 160; 400 is the next window's
+        self.assertEqual(earlier["time_limit_exceeded"], 1)                                                    # the run of 150
+        self.assertEqual(earlier["block_loops_detected"], 1)                                                   # its event at 300 is inside
+        self.assertEqual((before["runs_total"], before["cards_total"]), (2, 6))                                # 110 and 130; every card was made at 100
+        self.assertEqual(before["holds_without_a_worker"], {})                                                 # a hold has no start, so it is in no bounded window
+        self.assertEqual(before["block_loops_detected"], 0)                                                    # the event at 300 is after it
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = report.main(["--hermes-home", self.home, "--since-hours", "1", "--until-hours", "0.9"], now=4000)
+        self.assertEqual(code, 0)
+        self.assertIn("Board work, runs started between 1 h and 0.9 h ago: 1 cards", out.getvalue())   # the run of 400; 900 is after 760
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report.main(["--hermes-home", self.home, "--until-hours", "1"], now=4000)
+        self.assertIn("Board work, runs started more than 1 h ago:", out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            report.main(["--hermes-home", self.home, "--since-hours", "1", "--until-hours", "2"], now=4000)  # an empty window is a typo
+
     def test_prints_counts_only_and_never_a_title(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

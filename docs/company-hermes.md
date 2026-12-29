@@ -363,7 +363,11 @@ counts only, never a title or a body. Every figure covers the board's whole
 history unless `--since-hours N` is given: after a limit, a model or a prompt
 changes, give the hours since the change, or one row mixes two systems. The
 window keeps runs that started inside it and the cards created or run inside
-it. On one company board after three days
+it. `--until-hours M` ends the window M hours ago: `--since-hours 140
+--until-hours 70` is the 70 hours before the last 70 and shares no run with
+them, which is the second window the width figures below need (a nested
+window repeats the first one's runs). A hold has no start time and is in no
+window once either bound is given. On one company board after three days
 (334 cards, 348 runs) it showed the following. This is one board's history, not
 a model benchmark.
 
@@ -418,8 +422,17 @@ a model benchmark.
   between windows (5 or 6 workers made 2.5 turns a minute over fifteen hours
   and 6.3 over the last six), which the board cannot explain: the bands differ
   in hour and in what the cards asked, and the server has other users. Look at
-  two windows before changing a limit, and size a card's time limit for the
-  width it will run in.
+  two windows that share no run before changing a limit, and size a card's
+  time limit for the width it will run in. A month later, with the board's
+  limits at eighteen and eight, two such windows of about 195 and 70 hours
+  agreed that the board stops gaining near eight workers and disagreed about
+  what lies past it. At seven or eight the board made 7.0 and 8.6 turns a
+  minute; at nine or ten 7.3 and 6.5; at eleven or more the earlier window
+  gained a little (7.8, over 29 minutes, too short to call) and the later one
+  lost (5.4, over 113 minutes). Only the later window ran thirteen or more at
+  once: runs whose board averaged that width hit their time limit 6 times in
+  21, against once in 196 at five to eight; in the earlier window, never above
+  twelve, 2 to 4 percent of runs hit it at every width.
 - **Chains.** A card created with `--parent <id>` stays in `todo` until every
   parent is done and then starts by itself: a four-card chain started each next
   card within a second of its parent finishing.
