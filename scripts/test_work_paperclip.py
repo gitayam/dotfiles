@@ -390,8 +390,8 @@ class Enrollment(unittest.TestCase):
         short=dict(routes,**{'2':dict(routes['2'],context=49152)})
         with self.assertRaisesRegex(ValueError,'below'):validate_routing({'routes':short,'hermes_routes':listed},wide)
 
+    @unittest.skipUnless(importlib.util.find_spec('yaml'),'profile_snapshot reads the role configs with PyYAML')
     def test_a_role_runs_on_any_route_hermes_routes_lists_and_on_no_other(self):
-        import yaml
         routes={key:{'name':key,'url':url,'model':model,'context':context}
                 for key,url,model,context in [('local','http://127.0.0.1:8080/v1','gemma-4-26b-a4b',131072),
                     ('1','http://127.0.0.1:8001/v1','glm-5.3-flash',262144),
@@ -412,7 +412,7 @@ class Enrollment(unittest.TestCase):
             for role,key in main.items():
                 c=copy.deepcopy(base);c['model']={'provider':{'1':'server1','2':'server2'}.get(key,key),'default':routes[key]['model']}
                 c['fallback_providers']=[e for e in c['fallback_providers'] if e['model']!=routes[key]['model']]
-                f=home/'profiles'/role/'config.yaml';f.parent.mkdir(parents=True,exist_ok=True);f.write_text(yaml.safe_dump(c))
+                f=home/'profiles'/role/'config.yaml';f.parent.mkdir(parents=True,exist_ok=True);f.write_text(json.dumps(c))  # YAML reads JSON
         spread={'zf-planner':'2','zf-developer':'is4-muse','zf-reviewer':'1'}
         enrol(spread,listed[:4])
         snap=profile_snapshot(cfg_with(listed[:4]),home)
