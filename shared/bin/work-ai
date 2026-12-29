@@ -4,17 +4,50 @@
 Installed into <workspace>/.workstation/bin by setup_work_hermes.py. Device
 addresses, org identifiers and credential paths live in its private config.json.
 """
+import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import urllib.error
+from urllib.parse import urlsplit
 import urllib.request
 
 
 class LauncherError(ValueError):
     """A fixed, credential-free diagnostic safe to show to the operator."""
+
+
+# Company inference stays on company hardware: loopback, Tailscale's address ranges, a
+# tailnet name (*.ts.net) or a MagicDNS short name (one label). A copy of setup_work_hermes.py's.
+COMPANY_NETWORKS = [ipaddress.ip_network(n) for n in ('127.0.0.0/8', '::1/128', '100.64.0.0/10', 'fd7a:115c:a1e0::/48')]
+DNS_LABEL = re.compile(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?')
+OFF_COMPANY = ('is not company hardware. Company inference must stay on company hardware: '
+               'loopback or the tailnet.')
+
+
+def company_host(host):
+    """Whether an inference address is on company hardware."""
+    host = (host or '').lower()
+    try:
+        return any(ipaddress.ip_address(host) in network for network in COMPANY_NETWORKS)
+    except ValueError:
+        pass
+    if host == 'localhost':
+        return True
+    if host.endswith('.ts.net'):
+        return all(DNS_LABEL.fullmatch(label) for label in host.split('.'))
+    # A short name; one of digits or 0x... would be read as an IPv4 number, so it is not one.
+    return bool(DNS_LABEL.fullmatch(host)) and not host.isdigit() and not re.fullmatch(r'0x[0-9a-f]*', host)
+
+
+def route_host(url):
+    try:
+        return urlsplit(url).hostname or ''
+    except ValueError:
+        return ''
 
 
 def config():
@@ -46,9 +79,13 @@ def check_claude(cfg, env):
     models = [v for k, v in env.items() if v and (k.startswith('ANTHROPIC_') and
               k.endswith('_MODEL') or k == 'CLAUDE_CODE_SUBAGENT_MODEL')]
     if base:
-        route = next((r for r in cfg['routes'].values()
-                      if r['url'].removesuffix('/v1').rstrip('/') == base.removesuffix('/v1')), None)
-        if not route or not models or any(m != route['model'] for m in models):
+        # One server can be two routes (server2 also answers to its old model name).
+        routes = [r for r in cfg['routes'].values()
+                  if r['url'].removesuffix('/v1').rstrip('/') == base.removesuffix('/v1')]
+        if not company_host(route_host(base)):
+            keys = ', '.join(k for k, r in cfg['routes'].items() if r in routes)
+            return (f'Route {keys}: ' if keys else '') + f'{route_host(base) or base} {OFF_COMPANY}'
+        if not models or not any(all(m == r['model'] for m in models) for r in routes):
             return 'Unapproved company model route. Use zf-server1, zf-server2 or zf-local (zf-qwen).'
         return None
     if env.get('CLAUDE_CODE_OAUTH_TOKEN'):
@@ -74,6 +111,17 @@ def check_claude(cfg, env):
     if any(not (m.startswith('claude-') or m in {'opus', 'sonnet', 'haiku', 'default'}) for m in models):
         return 'An unapproved model override remains in the Enterprise environment.'
     return None
+
+
+def route_choice(cfg, key):
+    """A route key from the private config; server1/server2 and z1/z2 name routes 1 and 2."""
+    key = {'server1': '1', 'server2': '2', 'z1': '1', 'z2': '2'}.get(key, key)
+    if key not in cfg['routes']:
+        names = ', '.join({'1': 'server1', '2': 'server2'}.get(k, k) for k in cfg['routes'])
+        raise LauncherError(f'Unknown route; use one of {names} (1/2 and z1/z2 remain aliases).')
+    if not company_host(route_host(cfg['routes'][key]['url'])):
+        raise LauncherError(f"Route {key}: {route_host(cfg['routes'][key]['url'])} {OFF_COMPANY}")
+    return key
 
 
 def clean_env(cfg):
@@ -327,6 +375,9 @@ def main():
     env = clean_env(cfg)
     if name in {'status', 'zf-status'}:
         for key, route in cfg['routes'].items():
+            if not company_host(route_host(route['url'])):
+                print({'1':'server1','2':'server2'}.get(key,key), 'REFUSED', route_host(route['url']), OFF_COMPANY)
+                continue
             try:
                 data = request(route['url']+'/models', timeout=8)
                 found = any(m['id'] == route['model'] for m in data.get('data', []))
@@ -343,10 +394,7 @@ def main():
         argv=paperclip_args(cfg,args)
         os.execve(cfg['paperclip'],argv,env)
     if name == 'zf-zq':
-        key = args.pop(0) if args else 'local'
-        key = {'server1':'1','server2':'2','z1':'1','z2':'2'}.get(key,key)
-        if key not in cfg['routes']:
-            raise ValueError('Use local, server1 or server2 (1/2 remain aliases).')
+        key = route_choice(cfg, args.pop(0) if args else 'local')
         prompt = ' '.join(args) if args else sys.stdin.read()
         r = cfg['routes'][key]
         result = request(r['url']+'/chat/completions', {'model':r['model'],
@@ -365,10 +413,7 @@ def main():
         os.execve(cfg['claude'], [cfg['claude'], *(['--dangerously-skip-permissions'] if yolo else []), *args], env)
     key = {'zf-server1':'1', 'zf-server2':'2', 'zf-z1':'1', 'zf-z2':'2', 'zf-local':'local', 'zf-qwen':'local'}.get(name)
     if name == 'zf-orca':
-        key = os.environ.get('ZF_MODEL', 'local')
-        key = {'server1':'1','server2':'2','z1':'1','z2':'2'}.get(key,key)
-        if key not in cfg['routes']:
-            raise ValueError('ZF_MODEL must be local, server1 or server2 (1/2 remain aliases).')
+        key = route_choice(cfg, os.environ.get('ZF_MODEL', 'local'))
         if 'dispatch' in args:
             # Orca's built-in Claude adapter is read-only; other adapters have separate credentials.
             if '--agent' not in args or args[args.index('--agent')+1] != 'claude':

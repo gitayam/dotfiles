@@ -15,7 +15,7 @@ import urllib.request
 import re
 import uuid
 
-from setup_work_hermes import write,link,company_skill
+from setup_work_hermes import write,link,company_skill,hermes_route_keys,company_host
 from work_paperclip_graph import locked
 
 LABELS={'zf-planner':('Hermes Planner','cto'),'zf-developer':('Hermes Developer','engineer'),
@@ -54,12 +54,27 @@ def enroll_project(project_id,company_id,workspace,api,apply):
             'source':source['cwd'],'serialization':'serialize','applied':apply}
 
 
+def provider_aliases(cfg):
+    """Hermes provider name -> route key. An extra private route's provider is named by its key."""
+    return {'local':'local','server1':'1','z1':'1','server2':'2','z2':'2',
+            **{k:k for k in cfg['routes'] if k not in {'local','1','2'}}}
+
+
+def approved_providers(cfg):
+    """The provider names a role may run on: those of the routes hermes_routes lists (absent: local and
+    server1, whose names are local, server1 and z1). work-paperclip reads this list from the registry."""
+    allowed=set(hermes_route_keys(cfg))
+    return sorted(p for p,k in provider_aliases(cfg).items() if k in allowed)
+
+
 def validate_routing(cfg,c):
-    aliases={'local':'local','server1':'1','z1':'1','server2':'2','z2':'2'}
+    # Only hermes_routes may carry a call.
+    aliases=provider_aliases(cfg)
+    allowed=hermes_route_keys(cfg)
     def check_entry(entry):
         p=entry.get('provider');k=aliases.get(p);m=entry.get('model') or entry.get('default')
         if p not in c.get('providers',{}):raise ValueError('A runtime provider definition is missing.')
-        if k not in {'local','1'} or cfg['routes'][k]['context']<65536 or m!=cfg['routes'][k]['model']:
+        if k not in allowed or m!=cfg['routes'][k]['model']:
             raise ValueError('A runtime model-backed call is outside the approved full-context routes.')
         if entry.get('base_url',cfg['routes'][k]['url']).rstrip('/')!=cfg['routes'][k]['url'].rstrip('/'):
             raise ValueError('A runtime entry overrides its approved inference endpoint.')
@@ -122,11 +137,14 @@ def profile_snapshot(cfg, home):
         path=Path(cfg['hermes_home'])/'profiles'/role/'config.yaml'
         c=yaml.safe_load(path.read_text());provider=c['model']['provider'];model=c['model']['default']
         validate_routing(cfg,c)
-        key={'local':'local','server1':'1','z1':'1'}.get(provider)
-        if key is None or cfg['routes'][key]['model']!=model or cfg['routes'][key]['context']<65536:
+        # A role may run on any route hermes_routes lists (absent: local and server1, as before), on company
+        # hardware only; the model-family exclusion is unchanged.
+        key=provider_aliases(cfg).get(provider)
+        if (key is None or key not in hermes_route_keys(cfg) or cfg['routes'][key]['model']!=model
+                or cfg['routes'][key]['context']<65536):
             raise ValueError('The role requires an already qualified full-context company route.')
         route=urllib.parse.urlsplit(cfg['routes'][key]['url'])
-        if route.hostname not in {'127.0.0.1','localhost','::1'} or any(w in model.lower() for w in ['qwen','alibaba','lumo']):
+        if not company_host(route.hostname or '') or any(w in model.lower() for w in ['qwen','alibaba','lumo']):
             raise ValueError('Unapproved company inference route.')
         profiles[role]={'provider':provider,'model':model,'context':cfg['routes'][key]['context'],
             'max_turns':c.get('agent',{}).get('max_turns',16),
@@ -221,7 +239,7 @@ def main():
               'native_stage_file':str(native),'native_stage_sha256':hashlib.sha256(native.read_bytes()).hexdigest()}
     registry={'scope':'device','state':str(state),'hermes_home':cfg['hermes_home'],'hermes':cfg['hermes'],
               'company_id':meta['company_id'],'api_base':base,'profiles':profiles,
-              'contract':contract,
+              'approved_providers':approved_providers(cfg),'contract':contract,
               'qualified':False,'pilot_issue_ids':previous.get('pilot_issue_ids',[]),
               'graph_tasks':previous.get('graph_tasks',{})}
     keep_enrolment(profiles,previous,cfg['hermes_home'])

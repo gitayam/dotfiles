@@ -8,8 +8,8 @@ local/organization inference or real Enterprise Claude Code.
 ## Durable assignments
 
 The private `.workstation/config.json` accepts optional `role_models` and
-`auxiliary_models` maps. Route keys are `local` and `1` (server1); omitted entries
-retain the workspace default. This is a **candidate**, requiring acceptance on
+`auxiliary_models` maps. Route keys are those the private `hermes_routes` lists
+(absent: `local` and `1`, server1); omitted entries retain the workspace default. This is a **candidate**, requiring acceptance on
 the target before adoption:
 
 ```json
@@ -32,10 +32,18 @@ the target before adoption:
 ```
 
 Both installers preserve explicit assignments on refresh. Each auxiliary gets
-the other eligible approved route as fallback. Vision stays local without a
-fallback until another deployed vision route is qualified. Specialist main calls follow the role selection; delegation independently defaults
-to the qualified Server1 route (or the private delegation_model override). Short-context server2 is rejected here; it
-remains available for bounded direct/Claude tasks. Per-card pins and running
+the other listed routes as fallback, in `hermes_routes` order. Vision stays local
+without a fallback unless it is assigned to a listed route whose private entry says
+`"vision": true`. Specialist main calls follow the role selection; delegation independently defaults
+to the qualified Server1 route (or the private delegation_model override). A route
+`hermes_routes` does not list is rejected here; it remains available for bounded
+direct/Claude tasks and for a card's own model pin. `setup_work_desktop.py` applies
+the list to the role profiles too, so a role may be assigned any listed route;
+Paperclip enrollment still takes a role only on `local` or `1`.
+Every route stays on company hardware: the installer and work-ai accept only loopback
+and tailnet addresses, so a cloud provider's OpenAI-compatible endpoint cannot be added
+as a route or used through one. How routes, `hermes_routes` and `harness_routes` are recorded:
+[company Hermes setup](company-hermes.md#routes-in-the-private-config). Per-card pins and running
 session snapshots are separate: inspect them before changing configuration.
 
 Dry-run `setup_work_hermes.py --from-config <private-config>`, then
@@ -133,6 +141,22 @@ extra model call when hard context/modality/policy constraints already decide
 the route. Keep Paperclip heartbeats off unless a separate bounded recurring
 workflow is authorized. Never assign Hermes a Paperclip task that calls itself.
 
+## Refusal-removed models for single tasks
+
+Muse Glimmer 1.5 30B Heretic (server2, and a bf16 build on gpu-host-4) and
+Qwen 4 Abliterated (on gpu-host-4) are builds whose refusals were removed.
+Use one for a single task a standard model refuses, such as analysing or drafting
+adversary messaging for training and red-team work, by pinning that card's model and
+provider ([how](company-hermes.md#one-task-on-a-refusal-removed-model)). Do not make
+one a role's or the workspace's default for that reason.
+
+- Their output may be unmoderated: review it before anyone uses or shares it, as you
+  would review a worker's claim.
+- Origin differs: Qwen 4 is a Chinese-origin model and Muse Glimmer a US-origin one.
+  Check the project's `ai-policy` before sending its material to either.
+- gpu-host-4 is a test and coding host, not a production service: expect it
+  to change or be down, and do not leave work that depends on it unattended.
+
 ## Native subagents and compatibility
 
 Server1/server2 name servers, not model families. `zf-server1`, `zf-server2`,
@@ -147,8 +171,10 @@ current adapters use that CLI, while native Hermes children do not require it.
 
 Delegation defaults to Server1's qualified full-context route with local fallback.
 Set private `delegation_model: local` to select local as primary with approved
-server1 fallback. Server2's served
-49,152-token route remains outside native Hermes main/child routing. Child
+server1 fallback. Since 2026-12-25 server2 serves Muse Glimmer 1.5 Heretic with
+131,072 tokens (it still answers to the gpt-oss name, which had 49,152); it joins
+native Hermes main/child routing only when `hermes_routes` lists it and the private
+config records its new window. Child
 policy defaults are 3 concurrent, 6 total for a one-shot, one spawn level, 12
 iterations and 300 seconds. Explicit native delegation limits survive refresh;
 no dangerous-command auto-approval is enabled. These are per-process limits,

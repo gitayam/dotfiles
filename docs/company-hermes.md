@@ -46,13 +46,13 @@ Refresh directly with `--from-config ~/zenithflow/.workstation/config.json --app
 | `hermes-zenithflow` | Company Hermes coordinator; the local model (Qwen 4) by default |
 | `zf-local` | Real Claude Code using the work Mac's local Qwen 4 |
 | `zf-qwen` | The local Qwen 4 in a harness you pick: at a terminal with no arguments it asks (Claude Code, OpenCode, DeepSeek Harness, Mistral Vibe; Enter keeps Claude Code). `--harness NAME` or `ZF_HARNESS` picks without asking; with arguments and no choice it is Claude Code, as scripts expect |
-| `zf-server1`, `zf-server2` | Real Claude Code on organization GLM / gpt-oss servers |
+| `zf-server1`, `zf-server2` | Real Claude Code on organization GLM / Muse Glimmer 1.5 Heretic servers (server2 served gpt-oss until 2026-12-25) |
 | `zf-claude` | Real Claude Code using the company Enterprise login |
-| `zf-zq local\|1\|2 "prompt"` | Direct model request |
+| `zf-zq local\|1\|2\|<route> "prompt"` | Direct model request; `<route>` is any route key in the private config |
 | `zf-decide` | AnyJev decision JSON on stdin; reads its credential file |
 | `zf-paperclip` | Company-scoped Paperclip issue, agent and project commands |
 | `zf-status` | Check model inventory at the configured endpoints |
-| `zf-orca dispatch --agent claude ...` | Read-only Orca lane; `ZF_MODEL` selects local/1/2 |
+| `zf-orca dispatch --agent claude ...` | Read-only Orca lane; `ZF_MODEL` selects local/1/2 or another route key |
 
 Hermes Kanban, Paperclip issues and Orca lanes are separate records. Hermes calls
 Paperclip/Orca through the terminal. Paperclip can orchestrate the actual Hermes
@@ -81,14 +81,106 @@ zf-orca inspect LANE_ID
 ```
 
 Every model tier and subagent in a self-hosted Claude Code launch uses that
-endpoint's served model. server2 has a 49,152-token window: useful for bounded tasks,
-below Hermes's 64K main-agent floor. Do not inflate its advertised context.
+endpoint's served model. Since 2026-12-25 server2 serves Muse Glimmer 1.5 30B Heretic
+(`muse-glimmer-1.5-30b-heretic`) with 131,072 tokens and image input; it still answers
+to `openai/gpt-oss-120b`, which it served before with 49,152 tokens. Do not inflate a
+route's advertised context. [Routes in the private config](#routes-in-the-private-config)
+says how a workstation records it.
 
 For CTO-level issue and backlog research, use the installed `issue-strategy`
 skill: `/issue-strategy Review OWNER/REPO and recommend decisions`. It evaluates
 problems, evidence, business/system tradeoffs, non-code alternatives and proposed
 next steps. It does not automatically create cards, mutate issues or implement
 fixes. See the [workflow, collector and installation guide](issue-strategy.md).
+
+## Routes in the private config
+
+`routes` in `.workstation/config.json` holds `local` (the work Mac), `1` (server1),
+`2` (server2) and any extra route added there. A refresh (`--from-config`) keeps the
+saved `name`, `model`, `context` and `vision` of routes 1 and 2, and takes only their
+port from the saved URL; a built-in value fills only a field the config lacks. A new
+setup records server2 as Muse Glimmer 1.5 Heretic with 131,072 tokens and
+`"vision": true`. A workstation set up before December 25 still records
+`openai/gpt-oss-120b` with 49,152 tokens, and keeps it until its config changes: to
+move it, set route 2's `name`, `model` (`muse-glimmer-1.5-30b-heretic`), `context`
+(`131072`) and `"vision": true`, then dry-run the installer before `--apply`.
+
+An extra route is any other key: lowercase letters, digits and hyphens, and not
+`server1`, `server2`, `z1`, `z2` or `local`. It needs `name`, `model`, a positive
+whole `context` and an `http://` or `https://` `url` whose path is `/v1`; `vision`
+(true or false) is optional, so set it only for an engine whose image input has been
+checked. The installer keeps an extra route as given and stops with an error when a
+field is wrong. gpu-host-4 is a test and coding host on the tailnet (no
+tunnel, no key) whose engines have 1,048,576 tokens; beside `local`, `1` and `2`:
+
+```json
+"is4-muse":    {"name": "gpu-host-4 Muse Glimmer stock", "model": "muse-glimmer-1.5-30b-stock",
+                "context": 1048576, "url": "http://<gpu-host-4>:8031/v1"},
+"is4-heretic": {"name": "gpu-host-4 Muse Glimmer Heretic bf16", "model": "muse-glimmer-1.5-30b-heretic-bf16",
+                "context": 1048576, "url": "http://<gpu-host-4>:8030/v1"},
+"is4-qwen":    {"name": "gpu-host-4 Qwen 4 Abliterated", "model": "qwen4-35b",
+                "context": 1048576, "url": "http://<gpu-host-4>:8025/v1"}
+```
+
+Every route's address, built-in or extra, must be on company hardware: loopback
+(`127.0.0.0/8`, `::1`, `localhost`), Tailscale's ranges (`100.64.0.0/10`,
+`fd7a:115c:a1e0::/48`), a name ending in `.ts.net`, or a MagicDNS short name with no
+dot. The installer stops on any other address and names the route; in a config edited
+by hand, work-ai's route guard, `zf-zq`, `ZF_MODEL` and `zf-status` refuse it. A cloud
+provider's endpoint cannot become a route.
+
+Every route is a Hermes provider in the root config, named `server1`, `server2`
+(with the `z1` and `z2` copies) or by its key; `setup_work_desktop.py` writes the same
+providers into each role's `config.yaml`, which the Paperclip qualification pins, so
+plan an acceptance run with a new route. `zf-status` lists every route, and `zf-zq`
+and `ZF_MODEL` take any route key.
+
+`hermes_routes` is the ordered list of route keys that may carry a Hermes session:
+the root config's main model and `fallback_providers`, the auxiliary slots and their
+fallback chains, and delegation with its fallbacks. Absent, it is `["local", "1"]`,
+each only while its window reaches 65,536 tokens, which is what the installer did
+before the list existed. Every listed key must be a route of at least 65,536 tokens,
+or the installer stops. The order is the fallback order: each route falls back to the
+other listed routes, in list order. `default_model`, `role_models`,
+`auxiliary_models` and `delegation_model` must name listed routes, and the vision
+slot stays on the local route unless `auxiliary_models` puts it on a listed route with
+`"vision": true`. For example, with server2 recorded at 131,072 tokens:
+
+```json
+"hermes_routes": ["local", "1", "2"]
+```
+
+`setup_work_desktop.py` applies the same list to the role profiles: a `role_models`
+entry may name any listed route, and each role falls back to the other listed routes in
+list order. Without the list, role profiles are written as before. A changed list
+rewrites each role's `config.yaml`, which the Paperclip qualification pins, and
+Paperclip's enrollment still accepts a role only on the local model or server1.
+
+`harness_routes` (default `["local"]`; it must include `local`) lists the routes
+OpenCode offers under `zf-qwen`: one provider per route, named as in Hermes, with its
+own address, window and image input. OpenCode still starts on the local model; pick
+another provider from its model list. Its `ai-policy` plugin still checks each
+provider and model against the project's policy. Mistral Vibe and DeepSeek Harness
+stay on the local model.
+
+### One task on a refusal-removed model
+
+A single card can run on another route without changing a profile: give the model and
+the provider when the card is created, or pin a queued card (`set-model` on a running
+card ends its worker):
+
+```bash
+hermes kanban --board <board> create "<title>" --body-file contract.md \
+  --assignee <profile> --model muse-glimmer-1.5-30b-heretic --provider server2 ...
+hermes kanban --board <board> set-model <card id> qwen4-35b --provider is4-qwen
+```
+
+The provider must be in the assignee profile's config, which for a role means
+`setup_work_desktop.py` has run since the route was added, and the route needs at least
+65,536 tokens for Hermes to carry the card. This is the way to send one task to Muse
+Glimmer 1.5 Heretic or Qwen 4 Abliterated, models whose refusals were removed; when to
+do it, and what to check in the result, is in
+[company model policy](company-model-policy.md#refusal-removed-models-for-single-tasks).
 
 ## Make the Desktop usable
 
@@ -158,8 +250,9 @@ Each fallback entry carries its own `base_url`, `api_key` and `api_mode`: Hermes
 resolver builds the client from the entry and does not read `providers:`, so entries with only
 provider and model failed with "Fallback to local failed: provider not configured" from at
 least December 3 to December 10, 2026. `hermes -p <role> fallback check --live` tests each entry.
-The selected primary is omitted from its own chain; routes below the 64K main
-context floor are excluded. server2 remains available for bounded CLI work. Text
+The selected primary is omitted from its own chain; only the routes the private
+`hermes_routes` lists are in it (absent: the local model and server1, each at the
+64K main context floor). Other routes remain available for bounded CLI work. Text
 auxiliary and explicitly pinned delegated calls have their own approved chains;
 vision stays on the verified local multimodal route. Media tools using other cloud
 providers are excluded from this profile's toolsets. Memory/skill write approvals
@@ -320,8 +413,8 @@ Each route's provider entry carries `request_timeout_seconds`: how long Hermes
 waits for the route's first byte. Past it the call fails, the session moves to its
 fallback route (the local model) and keeps it until the turn ends, and a board card
 is one turn. The default is 120 seconds. The private input
-`route_request_timeout_seconds` (for example `{"1": 300}`; route keys `local`,
-`1`, `2`; whole numbers from 30 to 1800) sets it for a route in the root config
+`route_request_timeout_seconds` (for example `{"1": 300}`; any route key;
+whole numbers from 30 to 1800) sets it for a route in the root config
 and every role, the `z1` and `z2` aliases included. Measured on 2026-12-24: on the
 four days before, server1's first byte never took more than 16 seconds; that day
 it queued for up to 118 seconds, calls past 120 failed, and 8 of the 9 developer

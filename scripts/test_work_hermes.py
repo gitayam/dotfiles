@@ -1,4 +1,5 @@
 """Company route and configuration regression checks; no network or real home writes."""
+import hashlib
 import importlib.machinery
 import importlib.util
 import os
@@ -767,6 +768,279 @@ class WorkRoutes(unittest.TestCase):
             self.assertEqual(next(Path(tmp).glob('config.backup.*')).read_text(),'original')
             write(f,'new',True)
             self.assertEqual(len(list(Path(tmp).glob('config.backup.*'))),1)
+
+
+# server2 since 2026-12-25, and an engine on a second inference host (an extra private route).
+MUSE=dict(name='Server2 Muse Glimmer 1.5 Heretic',url='http://127.0.0.1:8002/v1',
+          model='muse-glimmer-1.5-30b-heretic',context=131072,vision=True)
+IS4=dict(name='Inference server 4 Muse stock',url='http://100.64.0.4:8031/v1',
+         model='muse-glimmer-1.5-30b-stock',context=1048576,vision=True)
+OPENCODE=Path('/w/.workstation/harness/opencode/config/opencode/opencode.json')
+# sha256 of what main (06018eb) wrote for these fixtures, before hermes_routes and harness_routes.
+BEFORE={'root':'9c867f337ff1b2635feaf1422455f5bc85e2c3955c122ebe0d786533a1431264',
+        'server1-main':'9fd1e2890e6137267e4b1aa5886f576ff8fb55e1037efb68a697456fbef67903',
+        'assigned':'73015fd538640c735e1ca7361623ef4add9e733e771e06543868eab47d7206b6',
+        'opencode.json':'4ca0a4f99bfbdcf044488db5aa654a38d825b62bf4a8edb21cce3a4276ea0915',
+        'role-local':'1d4f298937d5bb9e2dbd0da4fe134d0ec502ebee9bed62dfe0c13e599e8bf396',
+        'role-server1':'8bcf633d73f599028544e84646166d73ddfad96ee6bee1dfa7571ab7c4693da5'}
+
+
+def entry(routes,key):
+    return {'provider':{'1':'server1','2':'server2'}.get(key,key),'model':routes[key]['model'],
+            'base_url':routes[key]['url'],'api_key':'selfhosted','api_mode':'chat_completions'}
+
+
+class ConfiguredRoutes(unittest.TestCase):
+    def test_saved_server_route_fields_survive_a_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            routes=dict(ROUTES,**{'1':dict(ROUTES['1'],name='Server1 renamed'),'2':MUSE})
+            run=planned_writes(setup,root,dict(private_config(root),routes=routes))
+            saved=json.loads(run[PRIVATE])['routes']
+            self.assertEqual(saved['2'],MUSE)
+            self.assertEqual(saved['1']['name'],'Server1 renamed')
+            self.assertEqual(json.loads(run[ROOT])['providers']['server2']['models'],
+                             {MUSE['model']:{'context_length':131072,'supports_vision':True}})
+            self.assertEqual(planned_writes(setup,root,json.loads(run[PRIVATE])),run)
+            # A config that still records gpt-oss keeps it, without a vision flag.
+            kept=json.loads(planned_writes(setup,root,private_config(root))[PRIVATE])['routes']['2']
+            self.assertEqual(kept,ROUTES['2'])
+            # Only the address saved: the built-in route, which is what a new setup records.
+            fresh=json.loads(planned_writes(setup,root,dict(private_config(root),
+                routes=dict(ROUTES,**{'2':{'url':ROUTES['2']['url']}})))[PRIVATE])['routes']['2']
+            self.assertEqual(fresh,MUSE)
+
+    def test_absent_or_default_route_lists_reproduce_the_files_written_before_them(self):
+        workspace=Path('/tmp/company');digest=lambda text:hashlib.sha256(text.encode()).hexdigest()
+        aux={'triage_specifier':'1','kanban_decomposer':'1','compression':'1','review':'1','title_generation':'local'}
+        cases={'root':lambda **kw:hermes_config({},ROUTES,workspace,company_roles=True,**kw),
+               'server1-main':lambda **kw:hermes_config({},ROUTES,workspace,'1',**kw),
+               'assigned':lambda **kw:hermes_config({},ROUTES,workspace,company_roles=True,auxiliary_models=aux,
+                                                    delegation_model='local',**kw)}
+        for name,make in cases.items():
+            self.assertEqual(digest(json.dumps(make())),BEFORE[name],name)
+            self.assertEqual(json.dumps(make(hermes_routes=['local','1'])),json.dumps(make()),name)
+        route=dict(ROUTES['local'],name='Work Mac Qwen',model='qwen4-35b-a3b')
+        self.assertEqual(digest(setup.harness_files(route,Path('/w/.workstation'))[OPENCODE]),BEFORE['opencode.json'])
+        self.assertEqual(setup.harness_files(route,Path('/w/.workstation'),[]),setup.harness_files(route,Path('/w/.workstation')))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            absent=planned_writes(setup,root,private_config(root))
+            listed=planned_writes(setup,root,private_config(root,hermes_routes=['local','1'],harness_routes=['local']))
+            # Only the private config differs: it records the two lists.
+            self.assertEqual({p for p in set(absent)|set(listed) if absent.get(p)!=listed.get(p)},{PRIVATE})
+            self.assertEqual(json.loads(listed[PRIVATE])['hermes_routes'],['local','1'])
+            self.assertEqual(planned_writes(setup,root,json.loads(listed[PRIVATE])),listed)
+
+    def test_hermes_routes_order_is_the_fallback_order(self):
+        workspace=Path('/tmp/company');routes=dict(ROUTES,**{'2':MUSE});order=['1','2','local']
+        cfg=hermes_config({},routes,workspace,hermes_routes=order)
+        self.assertEqual(cfg['model']['provider'],'local')
+        self.assertEqual(cfg['fallback_providers'],[entry(routes,'1'),entry(routes,'2')])
+        self.assertEqual(cfg['delegation']['provider'],'server1')
+        self.assertEqual(cfg['delegation']['fallback_providers'],[entry(routes,'2'),entry(routes,'local')])
+        self.assertEqual(cfg['auxiliary']['review']['fallback_chain'],[entry(routes,'1'),entry(routes,'2')])
+        self.assertEqual(cfg['auxiliary']['vision']['fallback_chain'],[])
+        main2=hermes_config({},routes,workspace,'2',hermes_routes=order)
+        self.assertEqual((main2['model']['provider'],main2['fallback_providers']),('server2',[entry(routes,'1'),entry(routes,'local')]))
+        policy=dict(routes=routes,role_models={'zf-developer':'2'},auxiliary_models={'review':'2'},delegation_model='2')
+        self.assertEqual(model_policy(dict(policy,hermes_routes=order))[0],{'zf-developer':'2'})
+        with self.assertRaises(ValueError):model_policy(policy)          # absent: local and server1 only
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            run=planned_writes(setup,root,dict(private_config(root,hermes_routes=order),routes=routes))
+            self.assertEqual([e['provider'] for e in json.loads(run[ROOT])['fallback_providers']],['server1','server2'])
+            self.assertEqual(json.loads(run[PRIVATE])['hermes_routes'],order)
+            self.assertEqual(planned_writes(setup,root,json.loads(run[PRIVATE])),run)
+
+    def test_a_listed_route_below_the_floor_or_unknown_is_refused(self):
+        workspace=Path('/tmp/company')
+        for bad,message in [(['local','2'],'49152-token window is below'),(['local','is4'],'is4, which is not a configured route'),
+                            ([],'non-empty list'),(['local','local'],'distinct'),('local','list'),([1],'list')]:
+            with self.subTest(bad=bad),self.assertRaisesRegex(ValueError,'hermes_routes'):
+                model_policy(dict(routes=ROUTES,hermes_routes=bad))
+            with self.assertRaisesRegex(ValueError,message):hermes_config({},ROUTES,workspace,hermes_routes=bad)
+        with self.assertRaisesRegex(ValueError,'hermes_routes'):model_policy(dict(routes=ROUTES,hermes_routes=None))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            with self.assertRaisesRegex(ValueError,'below'):
+                planned_writes(setup,root,private_config(root,hermes_routes=['local','1','2']))
+
+    def test_an_extra_route_is_kept_checked_and_offered_as_a_provider(self):
+        routes=dict(ROUTES,**{'is4-muse':IS4})
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            run=planned_writes(setup,root,dict(private_config(root),routes=routes))
+            self.assertEqual(json.loads(run[PRIVATE])['routes']['is4-muse'],IS4)
+            cfg=json.loads(run[ROOT])
+            self.assertEqual(cfg['providers']['is4-muse'],{'name':'is4-muse','base_url':IS4['url'],'api_key':'selfhosted',
+                'api_mode':'chat_completions','model':IS4['model'],'request_timeout_seconds':120,
+                'models':{IS4['model']:{'context_length':1048576,'supports_vision':True}}})
+            self.assertEqual([e['provider'] for e in cfg['fallback_providers']],['server1'])   # not listed: no session
+            self.assertEqual(planned_writes(setup,root,json.loads(run[PRIVATE])),run)
+        listed=hermes_config({},routes,Path('/tmp/company'),hermes_routes=['local','1','is4-muse'])
+        self.assertEqual(listed['fallback_providers'],[entry(routes,'1'),entry(routes,'is4-muse')])
+        for key in ['server1','server2','z1','z2','Is4','-is4','is4_muse','is4 muse','']:
+            with self.subTest(key=key),self.assertRaisesRegex(ValueError,'Route key'):
+                model_policy(dict(routes=dict(ROUTES,**{key:IS4})))
+        for change in [dict(url='ftp://100.64.0.4:8031/v1'),dict(url='http://100.64.0.4:8031/v2'),
+                       dict(url='http://100.64.0.4:8031'),dict(url='http://user:secret@100.64.0.4:8031/v1'),
+                       dict(url='http://100.64.0.4:port/v1'),dict(url='http:///v1'),dict(context=0),dict(context=True),
+                       dict(context='1048576'),dict(vision='yes'),dict(name=''),dict(model=None)]:
+            with self.subTest(change=change),self.assertRaisesRegex(ValueError,'Route is4-muse'):
+                model_policy(dict(routes=dict(ROUTES,**{'is4-muse':dict(IS4,**change)})))
+        model_policy(dict(routes=dict(ROUTES,**{'is4-muse':dict(IS4,url='https://is4.tail0000.ts.net/v1')})))
+
+    def test_harness_routes_add_opencode_providers_and_leave_the_other_harnesses_local(self):
+        state=Path('/w/.workstation');base=state/'harness'
+        local=dict(ROUTES['local'],name='Work Mac Qwen',model='qwen4-35b-a3b')
+        plain=setup.harness_files(local,state)
+        files=setup.harness_files(local,state,[('2',MUSE),('is4-muse',IS4),('1',ROUTES['1'])])
+        oc=json.loads(files[OPENCODE])
+        self.assertEqual(oc['enabled_providers'],['local','server2','is4-muse','server1'])
+        self.assertEqual((oc['model'],oc['small_model']),('local/qwen4-35b-a3b','local/qwen4-35b-a3b'))
+        self.assertEqual(oc['provider']['local'],json.loads(plain[OPENCODE])['provider']['local'])
+        self.assertEqual(oc['provider']['server2'],{'npm':'@ai-sdk/openai-compatible','name':MUSE['name'],
+            'options':{'baseURL':MUSE['url'],'apiKey':'selfhosted'},
+            'models':{MUSE['model']:{'name':f"{MUSE['model']} ({MUSE['name']})",
+                'limit':{'context':131072,'input':131072-32768,'output':32768},'tool_call':True,'attachment':True}}})
+        self.assertEqual(oc['provider']['is4-muse']['models'][IS4['model']]['limit'],
+                         {'context':1048576,'input':1048576-32768,'output':32768})
+        self.assertIs(oc['provider']['server1']['models']['glm-5.3-flash']['attachment'],False)
+        for rel in ['vibe/config.toml','vibe/AGENTS.md','dsh/local-only.patch.yml','dsh/local-only-acp.patch.yml']:
+            self.assertEqual(files[base/rel],plain[base/rel],rel)
+        agents=files[base/'opencode/config/opencode/AGENTS.md']
+        self.assertTrue(agents.startswith(plain[base/'opencode/config/opencode/AGENTS.md']))
+        self.assertIn('also offers server2, is4-muse, server1',agents)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();routes=dict(ROUTES,**{'2':MUSE,'is4-muse':IS4})
+            listed=planned_writes(setup,root,dict(private_config(root,harness_routes=['local','2','is4-muse']),routes=routes))
+            absent=planned_writes(setup,root,dict(private_config(root),routes=routes))
+            path='company/.workstation/harness/opencode/config/opencode/opencode.json'
+            self.assertEqual(json.loads(listed[path])['enabled_providers'],['local','server2','is4-muse'])
+            self.assertEqual({p for p in set(absent)|set(listed) if absent.get(p)!=listed.get(p)},
+                             {PRIVATE,path,'company/.workstation/harness/opencode/config/opencode/AGENTS.md'})
+            self.assertEqual(planned_writes(setup,root,json.loads(listed[PRIVATE])),listed)
+        for bad in [['2'],['local','nine'],['local','local'],'local',None]:
+            with self.subTest(bad=bad),self.assertRaisesRegex(ValueError,'harness_routes'):
+                model_policy(dict(routes=ROUTES,harness_routes=bad))
+
+    def test_the_vision_flag(self):
+        workspace=Path('/tmp/company');routes=dict(ROUTES,**{'2':MUSE})
+        cfg=hermes_config({},routes,workspace)
+        self.assertEqual({name:next(iter(p['models'].values()))['supports_vision'] for name,p in cfg['providers'].items()},
+                         {'local':True,'server1':False,'server2':True,'z1':False,'z2':True})
+        self.assertIs(setup.supports_vision('local',ROUTES['local']),True)
+        self.assertIs(setup.supports_vision('local',dict(ROUTES['local'],vision=False)),False)
+        self.assertIs(setup.supports_vision('1',ROUTES['1']),False)
+        self.assertIs(setup.supports_vision('2',MUSE),True)
+        self.assertEqual(cfg['auxiliary']['vision']['provider'],'local')
+        # The vision slot may leave the local route only for a listed route marked vision.
+        moved=hermes_config({},routes,workspace,auxiliary_models={'vision':'2'},hermes_routes=['local','1','2'])
+        self.assertEqual((moved['auxiliary']['vision']['provider'],moved['auxiliary']['vision']['fallback_chain']),('server2',[]))
+        with self.assertRaisesRegex(ValueError,'Vision stays local'):
+            model_policy(dict(routes=routes,auxiliary_models={'vision':'1'},hermes_routes=['local','1','2']))
+        with self.assertRaisesRegex(ValueError,'approved full-context route'):
+            model_policy(dict(routes=routes,auxiliary_models={'vision':'2'}))
+
+    def test_role_profiles_follow_hermes_routes(self):
+        workspace=Path('/tmp/company');digest=lambda cfg:hashlib.sha256(json.dumps(cfg).encode()).hexdigest()
+        # Absent, a role profile is what main (06018eb) wrote.
+        self.assertEqual(digest(worker_config({},ROUTES,workspace,'local')),BEFORE['role-local'])
+        self.assertEqual(digest(worker_config({'agent':{'max_turns':24}},ROUTES,workspace,'1',{'review':'1','title_generation':'local'},
+                                              'local',max_turns=40,request_timeouts={'1':300})),BEFORE['role-server1'])
+        routes=dict(ROUTES,**{'2':MUSE});order=['1','2','local']
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            private=dict(private_config(root,hermes_routes=order,role_models={'zf-developer':'2'}),routes=routes)
+            saved=planned_writes(setup,root,private)
+            for path in [ROOT,'hermes/skills/autonomous-ai-agents/company-coding-stack/SKILL.md']:
+                (root/path).parent.mkdir(parents=True,exist_ok=True);(root/path).write_bytes(saved[path])
+            runs=planned_writes(desktop,root,json.loads(saved[PRIVATE]))
+            role=lambda name:json.loads(runs[f'hermes/profiles/{name}/config.yaml'])
+            developer,planner=role('zf-developer'),role('zf-planner')
+            self.assertEqual((developer['model']['provider'],developer['model']['default']),('server2',MUSE['model']))
+            self.assertEqual(developer['fallback_providers'],[entry(routes,'1'),entry(routes,'local')])
+            self.assertEqual(planner['model']['provider'],'local')
+            self.assertEqual(planner['fallback_providers'],[entry(routes,'1'),entry(routes,'2')])
+            self.assertEqual(planner['delegation']['fallback_providers'],[entry(routes,'2'),entry(routes,'local')])
+            self.assertEqual(developer['auxiliary']['review']['fallback_chain'],[entry(routes,'1'),entry(routes,'local')])
+
+    # Company inference stays on company hardware: loopback, the tailnet, a *.ts.net or a MagicDNS short name.
+    ON_COMPANY=['http://127.0.0.2:8000/v1','http://[::1]:8080/v1','http://localhost:8080/v1','http://100.64.0.4:8031/v1',
+                'http://100.127.255.254/v1','http://[fd7a:115c:a1e0::4]:8031/v1','https://gpu-host.tail0000.ts.net/v1',
+                'http://gpu-host-4:8031/v1','http://gpu-host-2:8000/v1']
+    OFF_COMPANY=['https://example.com/v1','https://api.example.com/v1','http://192.0.2.4:8031/v1','http://8.8.8.8/v1',
+                 'http://134744072:8031/v1','http://0x8080808/v1','http://[2001:db8::1]:8000/v1','http://100.128.0.1/v1',
+                 'http://[::ffff:127.0.0.1]/v1','http://gpu-host.ts.net.example.com/v1','http://ts.net/v1']
+
+    def test_every_route_stays_on_company_hardware(self):
+        for url in self.ON_COMPANY:
+            with self.subTest(url=url):model_policy(dict(routes=dict(ROUTES,**{'is4-muse':dict(IS4,url=url)})))
+        for url in self.OFF_COMPANY:
+            with self.subTest(url=url),self.assertRaisesRegex(ValueError,'Route is4-muse: .*Company inference must stay on company hardware'):
+                model_policy(dict(routes=dict(ROUTES,**{'is4-muse':dict(IS4,url=url)})))
+        # The built-in routes too, and through the installer itself.
+        for key in ['local','1','2']:
+            with self.subTest(key=key),self.assertRaisesRegex(ValueError,f'Route {key}: example.com is not company hardware'):
+                hermes_config({},dict(ROUTES,**{key:dict(ROUTES[key],url='https://example.com/v1')}),Path('/tmp/company'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            with self.assertRaisesRegex(ValueError,'Route cloud: example.com is not company hardware'):
+                planned_writes(setup,root,dict(private_config(root),routes=dict(ROUTES,cloud=dict(IS4,url='https://example.com/v1'))))
+
+    def test_launchers_refuse_a_route_off_company_hardware(self):
+        # A hand-edited private config: setup would refuse it, so the launcher checks again.
+        routes=dict(ROUTES,cloud=dict(IS4,url='https://example.com/v1'),tailnet=IS4)
+        cfg=dict(CFG,routes=routes,claude='/approved/claude',orca='/approved/orca')
+        self.assertIn('Route cloud: example.com is not company hardware. Company inference must stay on company hardware',
+                      ai.check_claude(cfg,ai.model_env(cfg,'cloud',{})))
+        self.assertIsNone(ai.check_claude(cfg,ai.model_env(cfg,'tailnet',{})))
+        for url in self.OFF_COMPANY:
+            self.assertIsNotNone(ai.check_claude(cfg,dict(ai.model_env(cfg,'tailnet',{}),ANTHROPIC_BASE_URL=url.removesuffix('/v1'))),url)
+        self.assertTrue(all(ai.company_host(setup.urlsplit(u).hostname) for u in self.ON_COMPANY))
+        self.assertFalse(any(ai.company_host(setup.urlsplit(u).hostname) for u in self.OFF_COMPANY))
+        for argv,env in [(['zf-zq','cloud','x'],{}),(['zf-orca','agents'],{'ZF_MODEL':'cloud'})]:
+            with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',argv),patch.dict(os.environ,env),\
+                 patch.object(ai,'request',side_effect=AssertionError('sent')),patch.object(ai.os,'execve',side_effect=AssertionError('ran')):
+                with self.assertRaisesRegex(ai.LauncherError,'Route cloud: example.com is not company hardware'):ai.main()
+        out=io.StringIO();asked=[]
+        def served(url,timeout):
+            asked.append(url);return {'data':[{'id':r['model']} for r in routes.values() if r['url']+'/models'==url]}
+        with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',['zf-status']),\
+             patch.object(ai,'request',side_effect=served),redirect_stdout(out):
+            self.assertEqual(ai.main(),0)
+        self.assertNotIn('https://example.com/v1/models',asked)
+        self.assertIn('cloud REFUSED example.com',out.getvalue())
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'x','OPENROUTER_BASE_URL':'https://example.com/v1'}):
+            self.assertFalse([k for k in ai.clean_env(cfg) if k.startswith('OPENROUTER_')])
+
+    def test_launchers_take_every_configured_route_key(self):
+        # server2 answers to its new and its old model name, here as two routes on one address.
+        routes=dict(ROUTES,**{'2':MUSE,'is4-muse':IS4,'gptoss':dict(ROUTES['2'],name='Server2 old name')})
+        cfg=dict(CFG,routes=routes,claude='/approved/claude',orca='/approved/orca')
+        with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',['zf-zq','is4-muse','synthetic']),\
+             patch.object(ai,'request',return_value={'choices':[{'message':{'content':'ok'}}]}) as req,redirect_stdout(io.StringIO()):
+            self.assertEqual(ai.main(),0)
+        self.assertEqual((req.call_args.args[0],req.call_args.args[1]['model']),(IS4['url']+'/chat/completions',IS4['model']))
+        with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',['zf-orca','agents']),\
+             patch.dict(os.environ,{'ZF_MODEL':'is4-muse'}),patch.object(ai.os,'execve',side_effect=RuntimeError('captured')) as run:
+            with self.assertRaisesRegex(RuntimeError,'captured'):ai.main()
+        env=run.call_args.args[2]
+        self.assertEqual((env['ANTHROPIC_BASE_URL'],env['ANTHROPIC_MODEL']),('http://100.64.0.4:8031',IS4['model']))
+        for key in routes:
+            self.assertIsNone(ai.check_claude(cfg,ai.model_env(cfg,key,{})),key)
+        self.assertIsNotNone(ai.check_claude(cfg,dict(ai.model_env(cfg,'gptoss',{}),ANTHROPIC_MODEL=MUSE['model'])))
+        for argv,env in [(['zf-zq','nine','x'],{}),(['zf-orca','agents'],{'ZF_MODEL':'nine'})]:
+            with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',argv),patch.dict(os.environ,env):
+                with self.assertRaisesRegex(ai.LauncherError,'local, server1, server2, is4-muse, gptoss'):ai.main()
+        served=lambda url,timeout:{'data':[{'id':r['model']} for r in routes.values() if r['url']+'/models'==url]}
+        out=io.StringIO()
+        with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',['zf-status']),\
+             patch.object(ai,'request',side_effect=served),redirect_stdout(out):
+            self.assertEqual(ai.main(),0)
+        self.assertEqual([line.split()[0] for line in out.getvalue().splitlines()],['local','server1','server2','is4-muse','gptoss'])
+        self.assertNotIn('MISSING',out.getvalue())
 
 
 if __name__=='__main__':unittest.main()

@@ -36,11 +36,12 @@ def desktop_config(existing):
     return cfg
 
 
-def worker_config(existing,routes,workspace,default,auxiliary_models=None,delegation_model=None,max_turns=None,refuse_plugins=False,request_timeouts=None):
+def worker_config(existing,routes,workspace,default,auxiliary_models=None,delegation_model=None,max_turns=None,refuse_plugins=False,request_timeouts=None,hermes_routes=None):
     # kanban_auto_decompose is deliberately not passed: the dispatcher reads the root config, and
     # the Paperclip qualification pins each role config's hash, so roles keep auto_decompose on.
+    # hermes_routes is: a role carries its session on the routes the root config may use.
     cfg=hermes_config(existing,routes,workspace,default,company_roles=True,auxiliary_models=auxiliary_models,delegation_model=delegation_model,
-        request_timeouts=request_timeouts)
+        request_timeouts=request_timeouts,hermes_routes=hermes_routes)
     cfg['gateway']={**cfg.get('gateway',{}),'standalone':False}
     cfg.pop('webapp',None)
     cfg['agent'].setdefault('run_budget_seconds',900)
@@ -116,7 +117,7 @@ def main():
         configured=worker_config(existing or {},cfg['routes'],workspace,
             role_models.get(name,cfg['default_model']),auxiliary_models,cfg.get('delegation_model'),
             max_turns=role_max_turns(cfg).get(name),refuse_plugins=cfg.get('role_refuse_plugins') is True,
-            request_timeouts=cfg.get('route_request_timeout_seconds'))
+            request_timeouts=cfg.get('route_request_timeout_seconds'),hermes_routes=cfg.get('hermes_routes'))
         write(config,yaml.safe_dump(configured,sort_keys=False),args.apply)
         soul=target/'SOUL.md';text=soul.read_text() if soul.exists() else ''
         marker='<!-- work-desktop-role -->'

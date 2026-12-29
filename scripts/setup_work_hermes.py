@@ -7,6 +7,7 @@ are copied, no packages installed, and no services restarted by this script.
 """
 import argparse
 import datetime
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import shutil
 import shlex
 import re
 import stat
+from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parents[1]
 NAMES = ['zf-claude','zf-server1','zf-server2','zf-z1','zf-z2','zf-local','zf-qwen','zf-zq','zf-orca','zf-status','zf-decide',
@@ -27,14 +29,42 @@ COMPANY_ROLES = {'zf-planner','zf-developer','zf-reviewer'}
 # Qwen 4 replaced Gemma on 2026-12-10 (owner's decision; ai-policy allows Qwen only on a
 # self-hosted endpoint for ZenithFlow). Gemma stays selectable for a rollback.
 LOCAL_MODELS = {'qwen':('Work Mac Qwen','qwen4-35b-a3b'),'gemma':('Work Mac Gemma','gemma-4-26b-a4b')}
+# The organization routes a new setup records: (name, served model, context, vision or None).
+# Since 2026-12-25 server2 serves Muse Glimmer 1.5 30B Heretic on the same port, with image
+# input; it still answers to openai/gpt-oss-120b. A refresh keeps what the private config saved.
+SERVER_ROUTES = {'1':('Server1 GLM','glm-5.3-flash',262144,None),
+                 '2':('Server2 Muse Glimmer 1.5 Heretic','muse-glimmer-1.5-30b-heretic',131072,True)}
+# Hermes refuses a main, fallback or delegated route below this window.
+HERMES_CONTEXT_FLOOR = 65536
+# Extra private routes (anything but local, 1 and 2) are named by their key, which must not
+# pass for a built-in provider name.
+ROUTE_KEY = re.compile(r'[a-z0-9][a-z0-9-]*')
+RESERVED_ROUTE_KEYS = {'local','1','2','server1','server2','z1','z2'}
+# Company inference stays on company hardware: loopback, Tailscale's address ranges, a
+# tailnet name (*.ts.net) or a MagicDNS short name (one label). shared/bin/work-ai has a copy.
+COMPANY_NETWORKS = [ipaddress.ip_network(n) for n in ('127.0.0.0/8','::1/128','100.64.0.0/10','fd7a:115c:a1e0::/48')]
+DNS_LABEL = re.compile(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?')
 # zf-qwen can start the local model in another harness. Each gets its own home under
 # <workspace>/.workstation/harness, written here, so no personal provider, key, session or
 # plugin loads, and its telemetry, update checks and remote features are off.
 DSH='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 
 
-def harness_files(route,state):
-    """{path: text} for the OpenCode and Mistral Vibe homes that zf-qwen uses."""
+def provider_name(key):
+    """The Hermes and OpenCode provider name of a route key."""
+    return {'1':'server1','2':'server2'}.get(key,key)
+
+
+def supports_vision(key,route):
+    """A route's own vision flag when the private config sets one, else only the local route."""
+    return route['vision'] if 'vision' in route else key=='local'
+
+
+def harness_files(route,state,others=()):
+    """{path: text} for the OpenCode and Mistral Vibe homes that zf-qwen uses.
+
+    others: (key, route) pairs OpenCode also offers as providers (the private harness_routes);
+    OpenCode starts on the local route, and Vibe and DeepSeek Harness see only that one."""
     base=state/'harness'
     model,url,context=route['model'],route['url'],route['context']
     output=min(32768,context//4)
@@ -53,6 +83,14 @@ def harness_files(route,state):
               'websearch':False,'compaction':{'auto':True,'buffer':'15%'},
               # OpenCode 2.4.6 allows everything by default, so it never asked. --yolo (--auto) approves asks.
               'permission':{'bash':'ask','external_directory':'ask','webfetch':'ask','websearch':'deny'}}
+    for key,other in others:
+        name,out=provider_name(key),min(32768,other['context']//4)
+        opencode['enabled_providers'].append(name)
+        opencode['provider'][name]={'npm':'@ai-sdk/openai-compatible','name':other['name'],
+            'options':{'baseURL':other['url'],'apiKey':'selfhosted'},
+            'models':{other['model']:{'name':f"{other['model']} ({other['name']})",
+                'limit':{'context':other['context'],'input':other['context']-out,'output':out},
+                'tool_call':True,'attachment':supports_vision(key,other)}}}
     q=json.dumps
     # Each harness tells the model what it is: Vibe's own prompt otherwise says "Mistral".
     identity=(f"You are {model}, an open-weight model served by llama.cpp on this Mac at {url} "
@@ -108,9 +146,12 @@ supports_images = true
 """)
     # Read as user-level instructions: OpenCode's global AGENTS.md, and $VIBE_HOME/AGENTS.md
     # (Vibe's per-model prompt setting is honoured only from Mistral's experiment service).
-    def note(what,path,personal):
+    def note(what,path,personal,others=()):
+        names=', '.join(provider_name(key) for key,_ in others)
         return (f"# Model and settings for this session\n\n{identity} This {what} session reads its "
-                f"settings from {path}; {personal} is not used.\n")
+                f"settings from {path}; {personal} is not used.\n"
+                +(f"\nThat file also offers {names}. A session started on one of them runs that "
+                  f"provider's model at its address, not {model}.\n" if others else ''))
     # DeepSeek Harness: one local provider; DeepSeek's API, account, session log, telemetry,
     # web tools and plugin manager are disabled rows. Checked against 0.2.3-alpha.2.
     off=['llm-deepseek','llm-deepseek-account','deepseek-account','deepseek-auth',
@@ -159,7 +200,7 @@ supports_images = true
     maxTokens: 16384
 """+''.join(f'- id: {row}\n  disabled: true\n' for row in off))
     return {base/'opencode/config/opencode/opencode.json':json.dumps(opencode,indent=2)+'\n',
-            base/'opencode/config/opencode/AGENTS.md':note('OpenCode',base/'opencode/config/opencode/opencode.json','~/.config/opencode'),
+            base/'opencode/config/opencode/AGENTS.md':note('OpenCode',base/'opencode/config/opencode/opencode.json','~/.config/opencode',others),
             base/'vibe/config.toml':vibe,
             base/'vibe/AGENTS.md':note('Mistral Vibe',base/'vibe/config.toml','~/.vibe'),
             base/'dsh/local-only.patch.yml':dsh,
@@ -207,12 +248,85 @@ def route_request_timeouts(cfg):
     return timeouts
 
 
+def company_host(host):
+    """Whether an inference address is on company hardware."""
+    host=(host or '').lower()
+    try:
+        return any(ipaddress.ip_address(host) in network for network in COMPANY_NETWORKS)
+    except ValueError:
+        pass
+    if host=='localhost':
+        return True
+    if host.endswith('.ts.net'):
+        return all(DNS_LABEL.fullmatch(label) for label in host.split('.'))
+    # A short name; one of digits or 0x... would be read as an IPv4 number, so it is not one.
+    return bool(DNS_LABEL.fullmatch(host)) and not host.isdigit() and not re.fullmatch(r'0x[0-9a-f]*',host)
+
+
+def check_routes(routes):
+    """Every route is checked here, since an extra private route is used as given."""
+    for key,route in routes.items():
+        if key not in {'local','1','2'} and (not isinstance(key,str) or not ROUTE_KEY.fullmatch(key)
+                                             or key in RESERVED_ROUTE_KEYS):
+            raise ValueError(f'Route key {key!r} must be lowercase letters, digits and hyphens, '
+                             'and not local, server1, server2, z1 or z2.')
+        url=urlsplit(route['url']) if isinstance(route,dict) and isinstance(route.get('url'),str) else None
+        try:
+            port_ok=url is not None and (url.port or True)
+        except ValueError:
+            port_ok=False
+        if not (port_ok and all(isinstance(route.get(f),str) and route[f].strip() for f in ('name','model'))
+                and type(route.get('context')) is int and route['context']>0
+                and url.scheme in {'http','https'} and url.hostname and url.path=='/v1'
+                and not (url.username or url.password or url.query or url.fragment)
+                and isinstance(route.get('vision',False),bool)):
+            raise ValueError(f'Route {key}: name and model must be text, context a positive whole number, url an '
+                             'http:// or https:// address whose path is /v1, and vision true or false.')
+        if not company_host(url.hostname):
+            raise ValueError(f'Route {key}: {url.hostname} is not company hardware. Company inference must stay on company '
+                             'hardware: loopback, the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, *.ts.net) or a MagicDNS short name.')
+
+
+def hermes_route_keys(cfg):
+    """The route keys that may carry a Hermes session, in fallback order.
+
+    Absent (the private hermes_routes): local then server1, each only while its window reaches
+    the floor, as before the input existed. Listed: every key must be a route at the floor."""
+    routes=cfg['routes']
+    if 'hermes_routes' not in cfg:
+        return [key for key in ['local','1'] if routes[key]['context']>=HERMES_CONTEXT_FLOOR]
+    keys=cfg['hermes_routes']
+    if not isinstance(keys,list) or not keys or not all(isinstance(k,str) for k in keys) or len(set(keys))!=len(keys):
+        raise ValueError('hermes_routes must be a non-empty list of distinct route keys.')
+    for key in keys:
+        if key not in routes:
+            raise ValueError(f'hermes_routes names {key}, which is not a configured route.')
+        if routes[key]['context']<HERMES_CONTEXT_FLOOR:
+            raise ValueError(f"hermes_routes names {key}, whose {routes[key]['context']}-token window is below "
+                             f"Hermes's {HERMES_CONTEXT_FLOOR}-token floor.")
+    return list(keys)
+
+
+def harness_route_keys(cfg):
+    """The route keys OpenCode offers (the private harness_routes); absent, the local route only."""
+    if 'harness_routes' not in cfg:
+        return ['local']
+    keys=cfg['harness_routes']
+    if (not isinstance(keys,list) or not all(isinstance(k,str) for k in keys) or len(set(keys))!=len(keys)
+            or 'local' not in keys or set(keys)-set(cfg['routes'])):
+        raise ValueError('harness_routes must list distinct configured route keys, local among them.')
+    return list(keys)
+
+
 def model_policy(cfg):
     """Validate explicit private assignments before any configuration is written."""
+    check_routes(cfg['routes'])
+    allowed=hermes_route_keys(cfg)
+    harness_route_keys(cfg)
     delegated=cfg.get('delegation_model')
     if delegated is None:
-        delegated='1' if cfg['routes']['1']['context']>=65536 else 'local'
-    if not isinstance(delegated,str) or delegated not in {'local','1'} or cfg['routes'][delegated]['context']<65536:
+        delegated='1' if '1' in allowed else cfg.get('default_model','local')
+    if not isinstance(delegated,str) or delegated not in allowed:
         raise ValueError('Delegation requires an approved full-context route.')
     if not isinstance(cfg.get('kanban_auto_decompose',True),bool):
         raise ValueError('kanban_auto_decompose must be true or false.')
@@ -233,9 +347,10 @@ def model_policy(cfg):
         if not isinstance(values,dict) or set(values)-known:
             raise ValueError('Unknown company model policy assignment.')
         for key in values.values():
-            if not isinstance(key,str) or key not in {'local','1'} or cfg['routes'][key]['context']<65536:
+            if not isinstance(key,str) or key not in allowed:
                 raise ValueError('Company Hermes assignments require an approved full-context route.')
-    if auxiliary.get('vision','local')!='local':
+    vision=auxiliary.get('vision','local')
+    if vision!='local' and cfg['routes'][vision].get('vision') is not True:
         raise ValueError('Vision stays local until another served route is qualified.')
     return roles,auxiliary
 
@@ -304,7 +419,7 @@ def kanban_limit(cfg,name):
     return value
 
 
-def hermes_config(existing, routes, workspace, default='local', company_roles=False, auxiliary_models=None, delegation_model=None, auto_decompose=True, kanban_max_in_progress=2, kanban_max_in_progress_per_profile=1, request_timeouts=None):
+def hermes_config(existing, routes, workspace, default='local', company_roles=False, auxiliary_models=None, delegation_model=None, auto_decompose=True, kanban_max_in_progress=2, kanban_max_in_progress_per_profile=1, request_timeouts=None, hermes_routes=None):
     cfg = dict(existing)
     if not isinstance(auto_decompose,bool):
         raise ValueError('kanban_auto_decompose must be true or false.')
@@ -312,10 +427,13 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
                        ('kanban_max_in_progress_per_profile',kanban_max_in_progress_per_profile)]:
         if kanban_limit({name:value},name) is None:
             raise ValueError(f'{name} must be a whole number from 1 to {MAX_KANBAN_IN_PROGRESS}.')
-    _,auxiliary_models=model_policy({'routes':routes,'auxiliary_models':{} if auxiliary_models is None else auxiliary_models})
+    policy={'routes':routes,'auxiliary_models':{} if auxiliary_models is None else auxiliary_models,
+            **({} if hermes_routes is None else {'hermes_routes':hermes_routes})}
+    _,auxiliary_models=model_policy(policy)
+    allowed=hermes_route_keys(policy)
     timeouts=route_request_timeouts({'routes':routes,'route_request_timeout_seconds':{} if request_timeouts is None else request_timeouts})
-    provider = lambda key: {'1':'server1','2':'server2'}.get(key,key)
-    if default not in {'local','1'} or routes[default]['context']<65536:
+    provider = provider_name
+    if default not in allowed:
         raise ValueError('Hermes main routing requires an approved route with at least 64K context.')
     # A fallback entry carries its own address and key: Hermes's fallback resolver builds the
     # client from the entry and does not look the provider up under providers:, so an entry
@@ -324,14 +442,14 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
     def route_entry(key):
         return {'provider':provider(key),'model':routes[key]['model'],'base_url':routes[key]['url'],
                 'api_key':'selfhosted','api_mode':'chat_completions'}
-    # Only these approved routes can carry a full Hermes session. z2 remains
-    # available to bounded CLI tasks, but its 49,152-token window is too small.
-    fallback=[route_entry(key) for key in ['local','1'] if key!=default and routes[key]['context']>=65536]
+    # Only the routes hermes_routes lists (absent: local and server1 at the 64K floor) carry
+    # a full Hermes session, in its order. Every route stays a provider: a card can pin one.
+    fallback=[route_entry(key) for key in allowed if key!=default]
     cfg['model'] = {'provider':provider(default),'default':routes[default]['model']}
     cfg['providers'] = {provider(key): {'name':provider(key),'base_url':r['url'],'api_key':'selfhosted',
         'api_mode':'chat_completions','model':r['model'],
         'request_timeout_seconds':timeouts.get(key,DEFAULT_REQUEST_TIMEOUT_SECONDS),
-        'models':{r['model']:{'context_length':r['context'],'supports_vision':key=='local'}}}
+        'models':{r['model']:{'context_length':r['context'],'supports_vision':supports_vision(key,r)}}}
         for key,r in routes.items()}
     for old,new in [('z1','server1'),('z2','server2')]:
         cfg['providers'][old]=dict(cfg['providers'][new],name=old)
@@ -342,7 +460,7 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
     for slot in SLOTS:
         entry = dict(aux.get(slot,{}) if isinstance(aux.get(slot,{}),dict) else {})
         selected=auxiliary_models.get(slot,'local' if slot=='vision' else default)
-        slot_fallback=[route_entry(key) for key in ['local','1'] if key!=selected and routes[key]['context']>=65536]
+        slot_fallback=[route_entry(key) for key in allowed if key!=selected]
         entry.update({'provider':provider(selected),'model':routes[selected]['model'],
             'base_url':routes[selected]['url'],'api_key':'selfhosted',
             'api_mode':'chat_completions','fallback_chain':[] if slot=='vision' else slot_fallback})
@@ -359,12 +477,12 @@ def hermes_config(existing, routes, workspace, default='local', company_roles=Fa
     cfg.setdefault('agent',{}).update({'api_max_retries':1,'auto_recovery_cycles':1,
         'tool_use_enforcement':True,'intent_ack_continuation':True})
     if delegation_model is None:
-        delegation_model='1' if routes['1']['context']>=65536 else default
-    if not isinstance(delegation_model,str) or delegation_model not in {'local','1'} or routes[delegation_model]['context']<65536:
+        delegation_model='1' if '1' in allowed else default
+    if not isinstance(delegation_model,str) or delegation_model not in allowed:
         raise ValueError('Delegation requires an approved full-context route.')
     delegation=cfg.setdefault('delegation',{})
     delegation.update({'provider':provider(delegation_model),'model':routes[delegation_model]['model'],
-        'fallback_providers':[route_entry(k) for k in ['local','1'] if k!=delegation_model and routes[k]['context']>=65536]})
+        'fallback_providers':[route_entry(k) for k in allowed if k!=delegation_model]})
     for key,value in {'max_concurrent_children':3,'max_spawn_depth':1,'oneshot_max_children':6,
                       'max_iterations':12,'child_timeout_seconds':300,'worktree_isolation':True}.items():
         delegation.setdefault(key,value)
@@ -422,14 +540,18 @@ description: Run company coding work through approved local models or Enterprise
 ---
 
 Use absolute launchers under `{state}/bin` (desktop PATH is minimal):
-`zf-local` or `zf-qwen` (Qwen 4 on the work Mac), `zf-server1` (GLM), `zf-server2` (gpt-oss),
-`zf-claude` (real Enterprise Claude Code), `zf-zq local|server1|server2 "prompt"`,
+`zf-local` or `zf-qwen` (Qwen 4 on the work Mac), `zf-server1` (GLM), `zf-server2` (Muse
+Glimmer 1.5 Heretic since 2026-12-25; it still answers to the gpt-oss name),
+`zf-claude` (real Enterprise Claude Code), `zf-zq local|server1|server2|<route> "prompt"`,
 `zf-status`, `zf-decide` (JSON on stdin), `zf-orca dispatch --agent claude`.
-Use `ZF_MODEL=1|2|local` to choose the Orca model; the Claude adapter is read-only.
+Use `ZF_MODEL=1|2|local|<route>` to choose the Orca model; the Claude adapter is read-only.
+`<route>` is another route key in the private config; `zf-status` lists every route.
 For edits use native Hermes tools or an approved Claude Code launcher with a bounded file/task contract
 and check its diff and tests independently. Do not mistake a successful process
-exit for a correct result. server2 serves 49,152 tokens and is unsuitable as the main
-Hermes agent (64K floor); it is usable for bounded direct/Claude Code tasks.
+exit for a correct result. Since 2026-12-25 server2 serves 131,072 tokens and images;
+the private config records the window this workstation uses. A route carries a
+Hermes session (main, fallback, delegation) only when the private hermes_routes
+lists it and it meets the 64K floor; when that list is absent, local and server1.
 Start company work in `{w}`, personal work in `~/Git`. Do not copy personal
 credentials, histories or memories into company repositories. Keep workspace
 documentation and workstation state outside the sibling repositories.
@@ -496,10 +618,12 @@ Named boards keep current tasks under ~/.hermes/kanban/boards/<board>/kanban.db;
 the root kanban.db may be legacy. Inspect the intended board before counting
 workers, and keep input/dependency/ownership holds separate from model failover.
 AnyJev is advisory; keep uncertain work visible for review.
-Hermes automatically falls back between the eligible local model (Qwen 4) and server1 routes on
+Hermes automatically falls back between the routes hermes_routes lists, in its order
+(the local model, Qwen 4, and server1 when it is absent), on
 provider failures; its delegated and text auxiliary calls have their own approved
-chains. Vision stays on the verified local multimodal route. server2 is not a main
-fallback. Use the real zf-claude CLI for Enterprise work, never its subscription
+chains. Vision stays on the verified local multimodal route unless auxiliary_models
+assigns it to a listed route marked vision. server2 is a main fallback only when
+hermes_routes lists it. Use the real zf-claude CLI for Enterprise work, never its subscription
 token in a generic inference client. A model-quality problem needs an independent
 check and bounded escalation, not an invented confidence threshold.
 Use actual profile names from the roster: zf-planner, zf-developer, zf-reviewer.
@@ -543,8 +667,8 @@ For independent investigation/review work, use native delegate_task with 2–3
 concrete leaf tasks when it improves the task. State owned paths, inputs,
 acceptance and stop conditions. Native Hermes agents can use tools directly;
 Claude Code CLI is an optional harness, not a mandatory step or a cloud model.
-Delegated children default to full-context Server1, with approved local fallback;
-Server2 stays for bounded Claude Code/direct work below Hermes's context floor.
+Delegated children default to full-context Server1, with the other listed routes as
+fallback; a route hermes_routes does not list serves bounded Claude Code/direct work.
 The company defaults allow 3 concurrent children, 6 total in a one-shot session,
 one spawn level, 12 child iterations and a 300-second child deadline. Explicit
 operator limits survive refresh. Keep subagent_auto_approve off. Use isolated
@@ -620,11 +744,20 @@ def main():
         state.mkdir(parents=True,exist_ok=True)
         state.chmod(0o700)
     hh=a.hermes_home.expanduser().resolve();home=Path.home()
-    routes={key:dict(name=name,model=model,context=context,url=f'http://127.0.0.1:{port}/v1')
-        for key,name,model,context,port in [
-          ('local',*LOCAL_MODELS[a.local_model],a.local_context,a.local_port),
-          ('1','Server1 GLM','glm-5.3-flash',262144,a.z1_port),
-          ('2','Server2 gpt-oss','openai/gpt-oss-120b',49152,a.z2_port)]}
+    name,model=LOCAL_MODELS[a.local_model]
+    routes={'local':dict(name=name,model=model,context=a.local_context,url=f'http://127.0.0.1:{a.local_port}/v1')}
+    saved_routes=saved.get('routes',{})
+    # Organization routes: the saved name, model and window win over the built-in ones, so a
+    # refresh never changes what a workstation recorded. The built-in vision flag belongs to
+    # the built-in model; the port comes from the saved URL, as above.
+    for key,port in [('1',a.z1_port),('2',a.z2_port)]:
+        name,model,context,vision=SERVER_ROUTES[key];kept=saved_routes.get(key,{})
+        routes[key]=dict(name=kept.get('name',name),model=kept.get('model',model),
+                         context=kept.get('context',context),url=f'http://127.0.0.1:{port}/v1')
+        if 'vision' in kept:routes[key]['vision']=kept['vision']
+        elif vision is not None and routes[key]['model']==model:routes[key]['vision']=vision
+    # Extra private routes (an inference host's other engines) are kept as given; model_policy checks them.
+    routes.update({key:route for key,route in saved_routes.items() if key not in routes})
     claude_dir=home/'.claude' if a.scope=='device' else state/'claude-enterprise'
     paperclip_port=a.paperclip_port or (3100 if a.scope=='device' else 13100)
     paperclip_base=f'http://127.0.0.1:{paperclip_port}'
@@ -642,12 +775,13 @@ def main():
     for name in ['role_models','auxiliary_models','delegation_model','kanban_auto_decompose',
                  'kanban_max_in_progress','kanban_max_in_progress_per_profile','role_max_turns',
                  'kanban_sleep_compensate','role_refuse_plugins','power_hold_below_percent',
-                 'route_request_timeout_seconds']:
+                 'route_request_timeout_seconds','hermes_routes','harness_routes']:
         if name in saved:cfg[name]=saved[name]
     if a.sleep_compensate:cfg['kanban_sleep_compensate']=True
     _,auxiliary_models=model_policy(cfg)
     write(state/'config.json',json.dumps(cfg,indent=2)+'\n',a.apply)
-    for path,text in harness_files(routes['local'],state).items():
+    others=[(key,routes[key]) for key in harness_route_keys(cfg) if key!='local']
+    for path,text in harness_files(routes['local'],state,others).items():
         write(path,text,a.apply)
     # zf-qwen --offline for DeepSeek Harness: its sandbox calls the `sandbox-exec` on PATH; this
     # wrapper adds loopback-only network rules. Outside workspaces and /tmp: dsh lets commands write there.
@@ -700,7 +834,8 @@ def main():
         auto_decompose=cfg.get('kanban_auto_decompose',True),
         kanban_max_in_progress=cfg.get('kanban_max_in_progress',2),
         kanban_max_in_progress_per_profile=cfg.get('kanban_max_in_progress_per_profile',1),
-        request_timeouts=cfg.get('route_request_timeout_seconds')),sort_keys=False),a.apply)
+        request_timeouts=cfg.get('route_request_timeout_seconds'),
+        hermes_routes=cfg.get('hermes_routes')),sort_keys=False),a.apply)
     # Scope the hook on the personal Mac; the work Mac permits approved routes in every directory.
     hook={'type':'command','command':str(state/'bin/work-ai')+' hook'}
     for cd in {home/'.claude',claude_dir}:
