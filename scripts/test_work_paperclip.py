@@ -361,7 +361,7 @@ class Enrollment(unittest.TestCase):
                 for key,url,model,context in [('local','http://127.0.0.1:8080/v1','gemma-4-26b-a4b',131072),
                     ('1','http://127.0.0.1:8001/v1','glm-5.3-flash',262144),
                     ('2','http://127.0.0.1:8002/v1','muse-glimmer-1.5-30b-heretic',131072),
-                    ('is4-muse','http://192.0.2.4:8031/v1','muse-glimmer-1.5-30b-stock',1048576)]}
+                    ('is4-muse','http://100.64.0.4:8031/v1','muse-glimmer-1.5-30b-stock',1048576)]}
         cfg={'routes':routes};listed=['local','1','2','is4-muse']
         # Every route is a provider in the config; only the listed ones carry calls.
         validate_routing(cfg,hermes_config({},routes,Path('/tmp/company')))

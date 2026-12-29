@@ -7,6 +7,7 @@ are copied, no packages installed, and no services restarted by this script.
 """
 import argparse
 import datetime
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,10 @@ HERMES_CONTEXT_FLOOR = 65536
 # pass for a built-in provider name.
 ROUTE_KEY = re.compile(r'[a-z0-9][a-z0-9-]*')
 RESERVED_ROUTE_KEYS = {'local','1','2','server1','server2','z1','z2'}
+# Company inference stays on company hardware: loopback, Tailscale's address ranges, a
+# tailnet name (*.ts.net) or a MagicDNS short name (one label). shared/bin/work-ai has a copy.
+COMPANY_NETWORKS = [ipaddress.ip_network(n) for n in ('127.0.0.0/8','::1/128','100.64.0.0/10','fd7a:115c:a1e0::/48')]
+DNS_LABEL = re.compile(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?')
 # zf-qwen can start the local model in another harness. Each gets its own home under
 # <workspace>/.workstation/harness, written here, so no personal provider, key, session or
 # plugin loads, and its telemetry, update checks and remote features are off.
@@ -243,6 +248,21 @@ def route_request_timeouts(cfg):
     return timeouts
 
 
+def company_host(host):
+    """Whether an inference address is on company hardware."""
+    host=(host or '').lower()
+    try:
+        return any(ipaddress.ip_address(host) in network for network in COMPANY_NETWORKS)
+    except ValueError:
+        pass
+    if host=='localhost':
+        return True
+    if host.endswith('.ts.net'):
+        return all(DNS_LABEL.fullmatch(label) for label in host.split('.'))
+    # A short name; one of digits or 0x... would be read as an IPv4 number, so it is not one.
+    return bool(DNS_LABEL.fullmatch(host)) and not host.isdigit() and not re.fullmatch(r'0x[0-9a-f]*',host)
+
+
 def check_routes(routes):
     """Every route is checked here, since an extra private route is used as given."""
     for key,route in routes.items():
@@ -262,6 +282,9 @@ def check_routes(routes):
                 and isinstance(route.get('vision',False),bool)):
             raise ValueError(f'Route {key}: name and model must be text, context a positive whole number, url an '
                              'http:// or https:// address whose path is /v1, and vision true or false.')
+        if not company_host(url.hostname):
+            raise ValueError(f'Route {key}: {url.hostname} is not company hardware. Company inference must stay on company '
+                             'hardware: loopback, the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, *.ts.net) or a MagicDNS short name.')
 
 
 def hermes_route_keys(cfg):

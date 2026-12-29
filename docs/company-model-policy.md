@@ -40,7 +40,9 @@ to the qualified Server1 route (or the private delegation_model override). A rou
 direct/Claude tasks and for a card's own model pin. `setup_work_desktop.py` applies
 the list to the role profiles too, so a role may be assigned any listed route;
 Paperclip enrollment still takes a role only on `local` or `1`.
-How routes, `hermes_routes` and `harness_routes` are recorded:
+Every route stays on company hardware: the installer and work-ai accept only loopback
+and tailnet addresses, so a cloud provider's OpenAI-compatible endpoint cannot be added
+as a route or used through one. How routes, `hermes_routes` and `harness_routes` are recorded:
 [company Hermes setup](company-hermes.md#routes-in-the-private-config). Per-card pins and running
 session snapshots are separate: inspect them before changing configuration.
 

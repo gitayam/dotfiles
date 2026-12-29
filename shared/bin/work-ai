@@ -4,17 +4,50 @@
 Installed into <workspace>/.workstation/bin by setup_work_hermes.py. Device
 addresses, org identifiers and credential paths live in its private config.json.
 """
+import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import urllib.error
+from urllib.parse import urlsplit
 import urllib.request
 
 
 class LauncherError(ValueError):
     """A fixed, credential-free diagnostic safe to show to the operator."""
+
+
+# Company inference stays on company hardware: loopback, Tailscale's address ranges, a
+# tailnet name (*.ts.net) or a MagicDNS short name (one label). A copy of setup_work_hermes.py's.
+COMPANY_NETWORKS = [ipaddress.ip_network(n) for n in ('127.0.0.0/8', '::1/128', '100.64.0.0/10', 'fd7a:115c:a1e0::/48')]
+DNS_LABEL = re.compile(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?')
+OFF_COMPANY = ('is not company hardware. Company inference must stay on company hardware: '
+               'loopback or the tailnet.')
+
+
+def company_host(host):
+    """Whether an inference address is on company hardware."""
+    host = (host or '').lower()
+    try:
+        return any(ipaddress.ip_address(host) in network for network in COMPANY_NETWORKS)
+    except ValueError:
+        pass
+    if host == 'localhost':
+        return True
+    if host.endswith('.ts.net'):
+        return all(DNS_LABEL.fullmatch(label) for label in host.split('.'))
+    # A short name; one of digits or 0x... would be read as an IPv4 number, so it is not one.
+    return bool(DNS_LABEL.fullmatch(host)) and not host.isdigit() and not re.fullmatch(r'0x[0-9a-f]*', host)
+
+
+def route_host(url):
+    try:
+        return urlsplit(url).hostname or ''
+    except ValueError:
+        return ''
 
 
 def config():
@@ -49,6 +82,9 @@ def check_claude(cfg, env):
         # One server can be two routes (server2 also answers to its old model name).
         routes = [r for r in cfg['routes'].values()
                   if r['url'].removesuffix('/v1').rstrip('/') == base.removesuffix('/v1')]
+        if not company_host(route_host(base)):
+            keys = ', '.join(k for k, r in cfg['routes'].items() if r in routes)
+            return (f'Route {keys}: ' if keys else '') + f'{route_host(base) or base} {OFF_COMPANY}'
         if not models or not any(all(m == r['model'] for m in models) for r in routes):
             return 'Unapproved company model route. Use zf-server1, zf-server2 or zf-local (zf-qwen).'
         return None
@@ -83,6 +119,8 @@ def route_choice(cfg, key):
     if key not in cfg['routes']:
         names = ', '.join({'1': 'server1', '2': 'server2'}.get(k, k) for k in cfg['routes'])
         raise LauncherError(f'Unknown route; use one of {names} (1/2 and z1/z2 remain aliases).')
+    if not company_host(route_host(cfg['routes'][key]['url'])):
+        raise LauncherError(f"Route {key}: {route_host(cfg['routes'][key]['url'])} {OFF_COMPANY}")
     return key
 
 
@@ -337,6 +375,9 @@ def main():
     env = clean_env(cfg)
     if name in {'status', 'zf-status'}:
         for key, route in cfg['routes'].items():
+            if not company_host(route_host(route['url'])):
+                print({'1':'server1','2':'server2'}.get(key,key), 'REFUSED', route_host(route['url']), OFF_COMPANY)
+                continue
             try:
                 data = request(route['url']+'/models', timeout=8)
                 found = any(m['id'] == route['model'] for m in data.get('data', []))

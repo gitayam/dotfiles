@@ -122,6 +122,13 @@ tunnel, no key) whose engines have 1,048,576 tokens; beside `local`, `1` and `2`
                 "context": 1048576, "url": "http://<inference-server-4>:8025/v1"}
 ```
 
+Every route's address, built-in or extra, must be on company hardware: loopback
+(`127.0.0.0/8`, `::1`, `localhost`), Tailscale's ranges (`100.64.0.0/10`,
+`fd7a:115c:a1e0::/48`), a name ending in `.ts.net`, or a MagicDNS short name with no
+dot. The installer stops on any other address and names the route; in a config edited
+by hand, work-ai's route guard, `zf-zq`, `ZF_MODEL` and `zf-status` refuse it. A cloud
+provider's endpoint cannot become a route.
+
 Every route is a Hermes provider in the root config, named `server1`, `server2`
 (with the `z1` and `z2` copies) or by its key; `setup_work_desktop.py` writes the same
 providers into each role's `config.yaml`, which the Paperclip qualification pins, so

@@ -773,7 +773,7 @@ class WorkRoutes(unittest.TestCase):
 # server2 since 2026-12-25, and an engine on a second inference host (an extra private route).
 MUSE=dict(name='Server2 Muse Glimmer 1.5 Heretic',url='http://127.0.0.1:8002/v1',
           model='muse-glimmer-1.5-30b-heretic',context=131072,vision=True)
-IS4=dict(name='Inference server 4 Muse stock',url='http://192.0.2.4:8031/v1',
+IS4=dict(name='Inference server 4 Muse stock',url='http://100.64.0.4:8031/v1',
          model='muse-glimmer-1.5-30b-stock',context=1048576,vision=True)
 OPENCODE=Path('/w/.workstation/harness/opencode/config/opencode/opencode.json')
 # sha256 of what main (06018eb) wrote for these fixtures, before hermes_routes and harness_routes.
@@ -883,13 +883,13 @@ class ConfiguredRoutes(unittest.TestCase):
         for key in ['server1','server2','z1','z2','Is4','-is4','is4_muse','is4 muse','']:
             with self.subTest(key=key),self.assertRaisesRegex(ValueError,'Route key'):
                 model_policy(dict(routes=dict(ROUTES,**{key:IS4})))
-        for change in [dict(url='ftp://192.0.2.4:8031/v1'),dict(url='http://192.0.2.4:8031/v2'),
-                       dict(url='http://192.0.2.4:8031'),dict(url='http://user:secret@192.0.2.4:8031/v1'),
-                       dict(url='http://192.0.2.4:port/v1'),dict(url='http:///v1'),dict(context=0),dict(context=True),
+        for change in [dict(url='ftp://100.64.0.4:8031/v1'),dict(url='http://100.64.0.4:8031/v2'),
+                       dict(url='http://100.64.0.4:8031'),dict(url='http://user:secret@100.64.0.4:8031/v1'),
+                       dict(url='http://100.64.0.4:port/v1'),dict(url='http:///v1'),dict(context=0),dict(context=True),
                        dict(context='1048576'),dict(vision='yes'),dict(name=''),dict(model=None)]:
             with self.subTest(change=change),self.assertRaisesRegex(ValueError,'Route is4-muse'):
                 model_policy(dict(routes=dict(ROUTES,**{'is4-muse':dict(IS4,**change)})))
-        model_policy(dict(routes=dict(ROUTES,**{'is4-muse':dict(IS4,url='https://is4.example.invalid/v1')})))
+        model_policy(dict(routes=dict(ROUTES,**{'is4-muse':dict(IS4,url='https://is4.tail0000.ts.net/v1')})))
 
     def test_harness_routes_add_opencode_providers_and_leave_the_other_harnesses_local(self):
         state=Path('/w/.workstation');base=state/'harness'
@@ -966,6 +966,55 @@ class ConfiguredRoutes(unittest.TestCase):
             self.assertEqual(planner['delegation']['fallback_providers'],[entry(routes,'2'),entry(routes,'local')])
             self.assertEqual(developer['auxiliary']['review']['fallback_chain'],[entry(routes,'1'),entry(routes,'local')])
 
+    # Company inference stays on company hardware: loopback, the tailnet, a *.ts.net or a MagicDNS short name.
+    ON_COMPANY=['http://127.0.0.2:8000/v1','http://[::1]:8080/v1','http://localhost:8080/v1','http://100.64.0.4:8031/v1',
+                'http://100.127.255.254/v1','http://[fd7a:115c:a1e0::4]:8031/v1','https://gpu-host.tail0000.ts.net/v1',
+                'http://inference-server-4:8031/v1','http://gpu-host-2:8000/v1']
+    OFF_COMPANY=['https://example.com/v1','https://api.example.com/v1','http://192.0.2.4:8031/v1','http://8.8.8.8/v1',
+                 'http://134744072:8031/v1','http://0x8080808/v1','http://[2001:db8::1]:8000/v1','http://100.128.0.1/v1',
+                 'http://[::ffff:127.0.0.1]/v1','http://gpu-host.ts.net.example.com/v1','http://ts.net/v1']
+
+    def test_every_route_stays_on_company_hardware(self):
+        for url in self.ON_COMPANY:
+            with self.subTest(url=url):model_policy(dict(routes=dict(ROUTES,**{'is4-muse':dict(IS4,url=url)})))
+        for url in self.OFF_COMPANY:
+            with self.subTest(url=url),self.assertRaisesRegex(ValueError,'Route is4-muse: .*Company inference must stay on company hardware'):
+                model_policy(dict(routes=dict(ROUTES,**{'is4-muse':dict(IS4,url=url)})))
+        # The built-in routes too, and through the installer itself.
+        for key in ['local','1','2']:
+            with self.subTest(key=key),self.assertRaisesRegex(ValueError,f'Route {key}: example.com is not company hardware'):
+                hermes_config({},dict(ROUTES,**{key:dict(ROUTES[key],url='https://example.com/v1')}),Path('/tmp/company'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            with self.assertRaisesRegex(ValueError,'Route cloud: example.com is not company hardware'):
+                planned_writes(setup,root,dict(private_config(root),routes=dict(ROUTES,cloud=dict(IS4,url='https://example.com/v1'))))
+
+    def test_launchers_refuse_a_route_off_company_hardware(self):
+        # A hand-edited private config: setup would refuse it, so the launcher checks again.
+        routes=dict(ROUTES,cloud=dict(IS4,url='https://example.com/v1'),tailnet=IS4)
+        cfg=dict(CFG,routes=routes,claude='/approved/claude',orca='/approved/orca')
+        self.assertIn('Route cloud: example.com is not company hardware. Company inference must stay on company hardware',
+                      ai.check_claude(cfg,ai.model_env(cfg,'cloud',{})))
+        self.assertIsNone(ai.check_claude(cfg,ai.model_env(cfg,'tailnet',{})))
+        for url in self.OFF_COMPANY:
+            self.assertIsNotNone(ai.check_claude(cfg,dict(ai.model_env(cfg,'tailnet',{}),ANTHROPIC_BASE_URL=url.removesuffix('/v1'))),url)
+        self.assertTrue(all(ai.company_host(setup.urlsplit(u).hostname) for u in self.ON_COMPANY))
+        self.assertFalse(any(ai.company_host(setup.urlsplit(u).hostname) for u in self.OFF_COMPANY))
+        for argv,env in [(['zf-zq','cloud','x'],{}),(['zf-orca','agents'],{'ZF_MODEL':'cloud'})]:
+            with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',argv),patch.dict(os.environ,env),\
+                 patch.object(ai,'request',side_effect=AssertionError('sent')),patch.object(ai.os,'execve',side_effect=AssertionError('ran')):
+                with self.assertRaisesRegex(ai.LauncherError,'Route cloud: example.com is not company hardware'):ai.main()
+        out=io.StringIO();asked=[]
+        def served(url,timeout):
+            asked.append(url);return {'data':[{'id':r['model']} for r in routes.values() if r['url']+'/models'==url]}
+        with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',['zf-status']),\
+             patch.object(ai,'request',side_effect=served),redirect_stdout(out):
+            self.assertEqual(ai.main(),0)
+        self.assertNotIn('https://example.com/v1/models',asked)
+        self.assertIn('cloud REFUSED example.com',out.getvalue())
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'x','OPENROUTER_BASE_URL':'https://example.com/v1'}):
+            self.assertFalse([k for k in ai.clean_env(cfg) if k.startswith('OPENROUTER_')])
+
     def test_launchers_take_every_configured_route_key(self):
         # server2 answers to its new and its old model name, here as two routes on one address.
         routes=dict(ROUTES,**{'2':MUSE,'is4-muse':IS4,'gptoss':dict(ROUTES['2'],name='Server2 old name')})
@@ -978,7 +1027,7 @@ class ConfiguredRoutes(unittest.TestCase):
              patch.dict(os.environ,{'ZF_MODEL':'is4-muse'}),patch.object(ai.os,'execve',side_effect=RuntimeError('captured')) as run:
             with self.assertRaisesRegex(RuntimeError,'captured'):ai.main()
         env=run.call_args.args[2]
-        self.assertEqual((env['ANTHROPIC_BASE_URL'],env['ANTHROPIC_MODEL']),('http://192.0.2.4:8031',IS4['model']))
+        self.assertEqual((env['ANTHROPIC_BASE_URL'],env['ANTHROPIC_MODEL']),('http://100.64.0.4:8031',IS4['model']))
         for key in routes:
             self.assertIsNone(ai.check_claude(cfg,ai.model_env(cfg,key,{})),key)
         self.assertIsNotNone(ai.check_claude(cfg,dict(ai.model_env(cfg,'gptoss',{}),ANTHROPIC_MODEL=MUSE['model'])))
