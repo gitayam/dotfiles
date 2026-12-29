@@ -4,6 +4,7 @@
     report_work_board.py                       # every board under ~/.hermes/kanban/boards
     report_work_board.py --board work --json   # one board, as JSON
     report_work_board.py --since-hours 24      # only runs that started in the last day
+    report_work_board.py --since-hours 140 --until-hours 70   # the 70 hours before those
 
 It opens the board database and each profile's session store read-only and never
 dispatches, retries, edits or restarts anything. It prints counts only: no card
@@ -27,21 +28,26 @@ way the card was written. Three traps it avoids, each learned from a wrong first
 Every figure covers the board's whole history unless `--since-hours` is given. A board
 whose limits, models or prompts changed last week mixes two systems in one row: give the
 hours since the change. The window keeps runs that started inside it and the cards that
-were created or run inside it.
+were created or run inside it. `--until-hours` ends the window that many hours ago, so a
+second window shares no run with the first: with `--since-hours 70` for the system since
+a change, `--since-hours 140 --until-hours 70` is the 70 hours before it. A run with no
+start time (a hold) is in no window once either bound is given.
 
 It also prints how many model turns a minute the board made at each number of workers
 running, from the times the sessions recorded. A board setting says how many workers may
 run; only this says whether the model behind them kept up: how much slower each worker
 gets as the board widens, and whether the board as a whole still gains. It is what
 happened, not a test: the bands differ in hour and in what the cards asked, and a shared
-model server has other users. Compare two windows before acting on one.
+model server has other users. Compare two windows that do not overlap before acting on
+one (`--until-hours`).
 
 Where a card's text tells its worker a step budget ("You have 24 model steps at most"),
 the number is compared with the limit of the profile that ran it. A card that states more
 than the role allows sends a worker to plan for steps it does not have: on the board this
 was written for, two of five planner cards told 40 against a limit of 24 ran out at 24.
 Only the number is read from the body. The limit is the profile's today, so give a window
-that starts after the last change of limits.
+that starts after the last change of limits; in an earlier window those lines compare the
+cards with today's limit, not the one they ran under.
 """
 from __future__ import annotations
 
@@ -125,8 +131,8 @@ def profile_facts(hermes_home: str) -> dict[str, dict]:
     return facts
 
 
-def load(board_db: sqlite3.Connection, since: float | None = None) -> dict:
-    """Cards, runs and event counts. With `since`: runs that started from then on, and the cards created or run from then on."""
+def load(board_db: sqlite3.Connection, since: float | None = None, until: float | None = None) -> dict:
+    """Cards, runs and event counts. With `since` and/or `until`: runs that started in [since, until), and the cards created or run in it."""
     task_cols = columns(board_db, "tasks")
     override = "model_override" if "model_override" in task_cols else "null"
     body = "body" if "body" in task_cols else "null"
@@ -155,13 +161,16 @@ def load(board_db: sqlite3.Connection, since: float | None = None) -> dict:
     children = {row[0] for row in board_db.execute("select child_id from task_links")} if "task_links" in tables(board_db) else set()
     events = {}
     if "task_events" in tables(board_db):
-        dated = since is not None and "created_at" in columns(board_db, "task_events")
-        events = dict(board_db.execute(f"select kind, count(*) from task_events {'where created_at >= ?' if dated else ''} group by 1", (since,) if dated else ()))
+        bounds = [(sql, value) for sql, value in (("created_at >= ?", since), ("created_at < ?", until)) if value is not None]
+        dated = bool(bounds) and "created_at" in columns(board_db, "task_events")
+        where = ("where " + " and ".join(sql for sql, _ in bounds)) if dated else ""
+        events = dict(board_db.execute(f"select kind, count(*) from task_events {where} group by 1", tuple(value for _, value in bounds) if dated else ()))
     cards = tasks
-    if since is not None:
-        runs = [run for run in runs if (run["started_at"] or 0) >= since]
+    if since is not None or until is not None:
+        low, high = since if since is not None else float("-inf"), until if until is not None else float("inf")
+        runs = [run for run in runs if run["started_at"] and low <= run["started_at"] < high]
         ran = {run["task"] for run in runs}
-        cards = {tid: task for tid, task in tasks.items() if tid in ran or (task["created_at"] or 0) >= since}
+        cards = {tid: task for tid, task in tasks.items() if tid in ran or low <= (task["created_at"] or 0) < high}
     return dict(tasks=tasks, cards=cards, runs=runs, children=children, events=events)
 
 
@@ -482,10 +491,20 @@ def main(argv: list[str] | None = None, now: float | None = None) -> int:
     parser.add_argument("--hermes-home", default=os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes"))
     parser.add_argument("--board", action="append", help="board name (repeatable); default: every board found")
     parser.add_argument("--since-hours", type=float, help="count only runs that started in the last this many hours, and the cards created or run in them")
+    parser.add_argument("--until-hours", type=float, help="end the window this many hours ago, for a second window that shares no run with the first")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    since = None if args.since_hours is None else (time.time() if now is None else now) - args.since_hours * 3600
-    window = "" if since is None else f", runs started in the last {args.since_hours:g} h"
+    if args.since_hours is not None and args.until_hours is not None and args.until_hours >= args.since_hours:
+        parser.error("--until-hours must be smaller than --since-hours: the window runs from --since-hours ago to --until-hours ago")
+    clock = time.time() if now is None else now
+    since = None if args.since_hours is None else clock - args.since_hours * 3600
+    until = None if args.until_hours is None else clock - args.until_hours * 3600
+    if since is not None and until is not None:
+        window = f", runs started between {args.since_hours:g} h and {args.until_hours:g} h ago"
+    elif until is not None:
+        window = f", runs started more than {args.until_hours:g} h ago"
+    else:
+        window = "" if since is None else f", runs started in the last {args.since_hours:g} h"
     boards_root = os.path.join(args.hermes_home, "kanban", "boards")
     names = args.board or (sorted(os.listdir(boards_root)) if os.path.isdir(boards_root) else [])
     facts = profile_facts(args.hermes_home)
@@ -498,12 +517,12 @@ def main(argv: list[str] | None = None, now: float | None = None) -> int:
             continue
         board = open_ro(path)
         try:
-            result[name] = summarise(load(board, since), facts, lookup)
+            result[name] = summarise(load(board, since, until), facts, lookup)
         finally:
             board.close()
     lookup.close()
     if args.json:
-        print(json.dumps(dict(boards=result, missing=missing, since_hours=args.since_hours, profiles={k: {a: b for a, b in v.items() if a != "home"} for k, v in facts.items()}), indent=2))
+        print(json.dumps(dict(boards=result, missing=missing, since_hours=args.since_hours, until_hours=args.until_hours, profiles={k: {a: b for a, b in v.items() if a != "home"} for k, v in facts.items()}), indent=2))
     else:
         for name, summary in result.items():
             print(as_text(name, summary, window))
