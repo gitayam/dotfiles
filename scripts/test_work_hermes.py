@@ -390,6 +390,39 @@ class WorkRoutes(unittest.TestCase):
             for role in ['zf-planner','zf-reviewer']:
                 self.assertEqual(runs['raised'][f'hermes/profiles/{role}/config.yaml'],runs['absent'][f'hermes/profiles/{role}/config.yaml'])
 
+    def test_role_budget_warning_ratio_writes_every_role_and_survives_a_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            saved={key:planned_writes(setup,root,private_config(root,**extra))
+                   for key,extra in [('absent',{}),('early',{'role_budget_warning_ratio':0.75})]}
+            self.assertNotIn('role_budget_warning_ratio',json.loads(saved['absent'][PRIVATE]))
+            self.assertEqual(json.loads(saved['early'][PRIVATE])['role_budget_warning_ratio'],0.75)
+            self.assertEqual(planned_writes(setup,root,json.loads(saved['early'][PRIVATE])),saved['early'])
+            self.assertEqual({path for path in saved['early'] if saved['early'][path]!=saved['absent'].get(path)},{PRIVATE})
+            for path in [ROOT,'hermes/skills/autonomous-ai-agents/company-coding-stack/SKILL.md']:
+                (root/path).parent.mkdir(parents=True,exist_ok=True);(root/path).write_bytes(saved['early'][path])
+            runs={key:planned_writes(desktop,root,json.loads(run[PRIVATE])) for key,run in saved.items()}
+            for role in desktop.ROLES:
+                absent=json.loads(runs['absent'][f'hermes/profiles/{role}/config.yaml'])
+                early=json.loads(runs['early'][f'hermes/profiles/{role}/config.yaml'])
+                self.assertNotIn('budget_warning_ratio',absent['agent'])
+                self.assertEqual(early['agent']['budget_warning_ratio'],0.75)
+                early['agent'].pop('budget_warning_ratio')
+                self.assertEqual(early,absent)
+
+    def test_role_budget_warning_ratio_refuses_bad_input(self):
+        workspace=Path('/tmp/company')
+        self.assertIsNone(setup.role_budget_warning_ratio({}))
+        self.assertIsNone(desktop.role_budget_warning_ratio({}))
+        self.assertEqual(setup.role_budget_warning_ratio({'role_budget_warning_ratio':0.75}),0.75)
+        self.assertNotIn('budget_warning_ratio',worker_config({},ROUTES,workspace,'local')['agent'])
+        self.assertEqual(worker_config({},ROUTES,workspace,'local',budget_warning_ratio=0.75)['agent']['budget_warning_ratio'],0.75)
+        for bad in [True,0.3,1.0,'0.75',0.96]:
+            with self.assertRaisesRegex(ValueError,'role_budget_warning_ratio must be a number from 0.5 to 0.95'):
+                setup.role_budget_warning_ratio({'role_budget_warning_ratio':bad})
+            with self.assertRaisesRegex(ValueError,'role_budget_warning_ratio must be a number from 0.5 to 0.95'):
+                model_policy(dict(routes=ROUTES,role_budget_warning_ratio=bad))
+
     def test_route_request_timeouts_change_only_the_named_route_and_survive_a_refresh(self):
         # 2026-12-24: server1 queued requests for up to 118 s before its first byte; calls past the fixed 120 s
         # failed, and each card moved to the slower local model until it ended (a board card is one turn).
