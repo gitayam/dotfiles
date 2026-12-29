@@ -14,6 +14,10 @@ import io
 import sqlite3
 from contextlib import closing
 from setup_work_paperclip import validate_routing,config_fingerprint as setup_fingerprint,keep_enrolment,qualified_after_refresh,ACCEPTED_STAGE_SHA256
+try:
+    from setup_work_paperclip import profile_snapshot,approved_providers
+except ImportError:  # before the change: the new tests fail, the old ones still run
+    profile_snapshot=approved_providers=None
 from audit_work_paperclip import config_fingerprint as audit_fingerprint,config_unchanged as audit_unchanged
 from setup_work_hermes import hermes_config
 import work_paperclip_graph as intake
@@ -109,6 +113,20 @@ class Protocol(unittest.TestCase):
                       ['--run-budget','30'],['--query-file','/predictable/secret']]:
             with self.subTest(extra=extra),self.assertRaises(runtime.RuntimeErrorSafe):
                 runtime.build_command(self.registry,'zf-planner',['chat','-q','synthetic',*extra])
+
+    def test_the_launcher_accepts_the_registry_approved_providers_and_the_old_three_without_them(self):
+        pin=self.registry['profiles']['zf-planner']
+        pin.update(provider='is4-muse',model='muse-glimmer-1.5-30b-stock',context=1048576)
+        with self.assertRaisesRegex(runtime.RuntimeErrorSafe,'approved full-context company route'):
+            runtime.role_config(self.registry,'zf-planner')
+        self.registry['approved_providers']=['is4-muse','local','server1','z1']
+        self.assertEqual(runtime.role_config(self.registry,'zf-planner')['provider'],'is4-muse')
+        pin.update(provider='anthropic')
+        with self.assertRaisesRegex(runtime.RuntimeErrorSafe,'approved full-context company route'):
+            runtime.role_config(self.registry,'zf-planner')
+        pin.update(provider='is4-muse',context=32768)
+        with self.assertRaisesRegex(runtime.RuntimeErrorSafe,'approved full-context company route'):
+            runtime.role_config(self.registry,'zf-planner')
 
     def test_profile_drift_is_not_silently_retargeted(self):
         f=Path(self.registry['hermes_home'])/'profiles/zf-planner/config.yaml';f.write_text('changed')
@@ -371,6 +389,46 @@ class Enrollment(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'outside the approved full-context routes'):validate_routing(cfg,wide)
         short=dict(routes,**{'2':dict(routes['2'],context=49152)})
         with self.assertRaisesRegex(ValueError,'below'):validate_routing({'routes':short,'hermes_routes':listed},wide)
+
+    def test_a_role_runs_on_any_route_hermes_routes_lists_and_on_no_other(self):
+        import yaml
+        routes={key:{'name':key,'url':url,'model':model,'context':context}
+                for key,url,model,context in [('local','http://127.0.0.1:8080/v1','gemma-4-26b-a4b',131072),
+                    ('1','http://127.0.0.1:8001/v1','glm-5.3-flash',262144),
+                    ('2','http://127.0.0.1:8002/v1','muse-glimmer-1.5-30b-heretic',131072),
+                    ('is4-muse','http://100.64.0.4:8031/v1','muse-glimmer-1.5-30b-stock',1048576),
+                    ('is4-qwen','http://100.64.0.4:8025/v1','qwen4-35b',1048576),
+                    ('outside','http://203.0.113.9:8000/v1','muse-glimmer-1.5-30b-stock',1048576)]}
+        listed=['1','is4-muse','2','local','is4-qwen','outside']
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);home=Path(tmp.name)/'snapshot-hermes'
+        def cfg_with(keys):
+            return {'routes':routes,'hermes_routes':keys,'scope':'device','hermes_home':str(home),
+                    'paperclip_api_base':'http://127.0.0.1:3100'}
+        def enrol(main,keys):
+            company={k:v for k,v in routes.items() if k!='outside'}
+            base=hermes_config({},company,Path('/tmp/company'),hermes_routes=[k for k in keys if k!='outside'])
+            r=routes['outside'];base['providers']['outside']={'name':'outside','base_url':r['url'],'api_key':'selfhosted',
+                'api_mode':'chat_completions','model':r['model'],'models':{r['model']:{'context_length':r['context']}}}
+            for role,key in main.items():
+                c=copy.deepcopy(base);c['model']={'provider':{'1':'server1','2':'server2'}.get(key,key),'default':routes[key]['model']}
+                c['fallback_providers']=[e for e in c['fallback_providers'] if e['model']!=routes[key]['model']]
+                f=home/'profiles'/role/'config.yaml';f.parent.mkdir(parents=True,exist_ok=True);f.write_text(yaml.safe_dump(c))
+        spread={'zf-planner':'2','zf-developer':'is4-muse','zf-reviewer':'1'}
+        enrol(spread,listed[:4])
+        snap=profile_snapshot(cfg_with(listed[:4]),home)
+        self.assertEqual({r:p['provider'] for r,p in snap.items()},{'zf-planner':'server2','zf-developer':'is4-muse','zf-reviewer':'server1'})
+        self.assertEqual(snap['zf-developer']['context'],1048576)
+        # Not listed in hermes_routes: refused, as before for any route but local and server1.
+        enrol(spread,['1','2','local'])
+        with self.assertRaises(ValueError):profile_snapshot(cfg_with(['1','2','local']),home)
+        # Listed but off company hardware, or a model family the policy keeps out of roles: refused.
+        for key in ['outside','is4-qwen']:
+            enrol({'zf-planner':'1','zf-developer':key,'zf-reviewer':'1'},listed)
+            with self.subTest(key=key),self.assertRaisesRegex(ValueError,'Unapproved company inference route'):
+                profile_snapshot(cfg_with(listed),home)
+        # Without hermes_routes the approved providers are exactly the old three.
+        self.assertEqual(approved_providers({'routes':routes}),['local','server1','z1'])
+        self.assertEqual(approved_providers(cfg_with(listed[:4])),['is4-muse','local','server1','server2','z1','z2'])
 
 
 if __name__=='__main__':unittest.main()

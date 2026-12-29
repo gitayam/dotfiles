@@ -86,7 +86,10 @@ def role_config(registry, role):
     file=Path(registry['hermes_home'])/'profiles'/role/'config.yaml'
     if not config_unchanged(file,selected):
         raise RuntimeErrorSafe('Profile configuration changed; refresh routing before running work.')
-    if selected['provider'] not in {'local','server1','z1'} or selected['context']<65536:
+    # The registry lists the providers of the routes setup approved (hermes_routes); an older registry
+    # without the list keeps the original three.
+    approved=set(registry.get('approved_providers') or ('local','server1','z1'))
+    if selected['provider'] not in approved or selected['context']<65536:
         raise RuntimeErrorSafe('Hermes requires an approved full-context company route.')
     return selected
 
