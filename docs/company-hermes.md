@@ -143,10 +143,11 @@ slot stays on the local route unless `auxiliary_models` puts it on a listed rout
 "hermes_routes": ["local", "1", "2"]
 ```
 
-`setup_work_desktop.py` does not pass `hermes_routes` to the role profiles yet: their
-chains stay on the local model and server1, and a `role_models` entry naming another
-route stops it. Paperclip's enrollment accepts a role only on the local model or
-server1.
+`setup_work_desktop.py` applies the same list to the role profiles: a `role_models`
+entry may name any listed route, and each role falls back to the other listed routes in
+list order. Without the list, role profiles are written as before. A changed list
+rewrites each role's `config.yaml`, which the Paperclip qualification pins, and
+Paperclip's enrollment still accepts a role only on the local model or server1.
 
 `harness_routes` (default `["local"]`; it must include `local`) lists the routes
 OpenCode offers under `zf-qwen`: one provider per route, named as in Hermes, with its

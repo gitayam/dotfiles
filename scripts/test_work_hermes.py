@@ -780,7 +780,9 @@ OPENCODE=Path('/w/.workstation/harness/opencode/config/opencode/opencode.json')
 BEFORE={'root':'9c867f337ff1b2635feaf1422455f5bc85e2c3955c122ebe0d786533a1431264',
         'server1-main':'9fd1e2890e6137267e4b1aa5886f576ff8fb55e1037efb68a697456fbef67903',
         'assigned':'73015fd538640c735e1ca7361623ef4add9e733e771e06543868eab47d7206b6',
-        'opencode.json':'4ca0a4f99bfbdcf044488db5aa654a38d825b62bf4a8edb21cce3a4276ea0915'}
+        'opencode.json':'4ca0a4f99bfbdcf044488db5aa654a38d825b62bf4a8edb21cce3a4276ea0915',
+        'role-local':'1d4f298937d5bb9e2dbd0da4fe134d0ec502ebee9bed62dfe0c13e599e8bf396',
+        'role-server1':'8bcf633d73f599028544e84646166d73ddfad96ee6bee1dfa7571ab7c4693da5'}
 
 
 def entry(routes,key):
@@ -940,6 +942,29 @@ class ConfiguredRoutes(unittest.TestCase):
             model_policy(dict(routes=routes,auxiliary_models={'vision':'1'},hermes_routes=['local','1','2']))
         with self.assertRaisesRegex(ValueError,'approved full-context route'):
             model_policy(dict(routes=routes,auxiliary_models={'vision':'2'}))
+
+    def test_role_profiles_follow_hermes_routes(self):
+        workspace=Path('/tmp/company');digest=lambda cfg:hashlib.sha256(json.dumps(cfg).encode()).hexdigest()
+        # Absent, a role profile is what main (06018eb) wrote.
+        self.assertEqual(digest(worker_config({},ROUTES,workspace,'local')),BEFORE['role-local'])
+        self.assertEqual(digest(worker_config({'agent':{'max_turns':24}},ROUTES,workspace,'1',{'review':'1','title_generation':'local'},
+                                              'local',max_turns=40,request_timeouts={'1':300})),BEFORE['role-server1'])
+        routes=dict(ROUTES,**{'2':MUSE});order=['1','2','local']
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            private=dict(private_config(root,hermes_routes=order,role_models={'zf-developer':'2'}),routes=routes)
+            saved=planned_writes(setup,root,private)
+            for path in [ROOT,'hermes/skills/autonomous-ai-agents/company-coding-stack/SKILL.md']:
+                (root/path).parent.mkdir(parents=True,exist_ok=True);(root/path).write_bytes(saved[path])
+            runs=planned_writes(desktop,root,json.loads(saved[PRIVATE]))
+            role=lambda name:json.loads(runs[f'hermes/profiles/{name}/config.yaml'])
+            developer,planner=role('zf-developer'),role('zf-planner')
+            self.assertEqual((developer['model']['provider'],developer['model']['default']),('server2',MUSE['model']))
+            self.assertEqual(developer['fallback_providers'],[entry(routes,'1'),entry(routes,'local')])
+            self.assertEqual(planner['model']['provider'],'local')
+            self.assertEqual(planner['fallback_providers'],[entry(routes,'1'),entry(routes,'2')])
+            self.assertEqual(planner['delegation']['fallback_providers'],[entry(routes,'2'),entry(routes,'local')])
+            self.assertEqual(developer['auxiliary']['review']['fallback_chain'],[entry(routes,'1'),entry(routes,'local')])
 
     def test_launchers_take_every_configured_route_key(self):
         # server2 answers to its new and its old model name, here as two routes on one address.
