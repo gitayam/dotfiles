@@ -517,14 +517,18 @@ description: Run company coding work through approved local models or Enterprise
 ---
 
 Use absolute launchers under `{state}/bin` (desktop PATH is minimal):
-`zf-local` or `zf-qwen` (Qwen 4 on the work Mac), `zf-server1` (GLM), `zf-server2` (gpt-oss),
-`zf-claude` (real Enterprise Claude Code), `zf-zq local|server1|server2 "prompt"`,
+`zf-local` or `zf-qwen` (Qwen 4 on the work Mac), `zf-server1` (GLM), `zf-server2` (Muse
+Glimmer 1.5 Heretic since 2026-12-25; it still answers to the gpt-oss name),
+`zf-claude` (real Enterprise Claude Code), `zf-zq local|server1|server2|<route> "prompt"`,
 `zf-status`, `zf-decide` (JSON on stdin), `zf-orca dispatch --agent claude`.
-Use `ZF_MODEL=1|2|local` to choose the Orca model; the Claude adapter is read-only.
+Use `ZF_MODEL=1|2|local|<route>` to choose the Orca model; the Claude adapter is read-only.
+`<route>` is another route key in the private config; `zf-status` lists every route.
 For edits use native Hermes tools or an approved Claude Code launcher with a bounded file/task contract
 and check its diff and tests independently. Do not mistake a successful process
-exit for a correct result. server2 serves 49,152 tokens and is unsuitable as the main
-Hermes agent (64K floor); it is usable for bounded direct/Claude Code tasks.
+exit for a correct result. Since 2026-12-25 server2 serves 131,072 tokens and images;
+the private config records the window this workstation uses. A route carries a
+Hermes session (main, fallback, delegation) only when the private hermes_routes
+lists it and it meets the 64K floor; when that list is absent, local and server1.
 Start company work in `{w}`, personal work in `~/Git`. Do not copy personal
 credentials, histories or memories into company repositories. Keep workspace
 documentation and workstation state outside the sibling repositories.
@@ -591,10 +595,12 @@ Named boards keep current tasks under ~/.hermes/kanban/boards/<board>/kanban.db;
 the root kanban.db may be legacy. Inspect the intended board before counting
 workers, and keep input/dependency/ownership holds separate from model failover.
 AnyJev is advisory; keep uncertain work visible for review.
-Hermes automatically falls back between the eligible local model (Qwen 4) and server1 routes on
+Hermes automatically falls back between the routes hermes_routes lists, in its order
+(the local model, Qwen 4, and server1 when it is absent), on
 provider failures; its delegated and text auxiliary calls have their own approved
-chains. Vision stays on the verified local multimodal route. server2 is not a main
-fallback. Use the real zf-claude CLI for Enterprise work, never its subscription
+chains. Vision stays on the verified local multimodal route unless auxiliary_models
+assigns it to a listed route marked vision. server2 is a main fallback only when
+hermes_routes lists it. Use the real zf-claude CLI for Enterprise work, never its subscription
 token in a generic inference client. A model-quality problem needs an independent
 check and bounded escalation, not an invented confidence threshold.
 Use actual profile names from the roster: zf-planner, zf-developer, zf-reviewer.
@@ -638,8 +644,8 @@ For independent investigation/review work, use native delegate_task with 2–3
 concrete leaf tasks when it improves the task. State owned paths, inputs,
 acceptance and stop conditions. Native Hermes agents can use tools directly;
 Claude Code CLI is an optional harness, not a mandatory step or a cloud model.
-Delegated children default to full-context Server1, with approved local fallback;
-Server2 stays for bounded Claude Code/direct work below Hermes's context floor.
+Delegated children default to full-context Server1, with the other listed routes as
+fallback; a route hermes_routes does not list serves bounded Claude Code/direct work.
 The company defaults allow 3 concurrent children, 6 total in a one-shot session,
 one spawn level, 12 child iterations and a 300-second child deadline. Explicit
 operator limits survive refresh. Keep subagent_auto_approve off. Use isolated
