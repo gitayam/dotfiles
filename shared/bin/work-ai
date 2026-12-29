@@ -46,9 +46,10 @@ def check_claude(cfg, env):
     models = [v for k, v in env.items() if v and (k.startswith('ANTHROPIC_') and
               k.endswith('_MODEL') or k == 'CLAUDE_CODE_SUBAGENT_MODEL')]
     if base:
-        route = next((r for r in cfg['routes'].values()
-                      if r['url'].removesuffix('/v1').rstrip('/') == base.removesuffix('/v1')), None)
-        if not route or not models or any(m != route['model'] for m in models):
+        # One server can be two routes (server2 also answers to its old model name).
+        routes = [r for r in cfg['routes'].values()
+                  if r['url'].removesuffix('/v1').rstrip('/') == base.removesuffix('/v1')]
+        if not models or not any(all(m == r['model'] for m in models) for r in routes):
             return 'Unapproved company model route. Use zf-server1, zf-server2 or zf-local (zf-qwen).'
         return None
     if env.get('CLAUDE_CODE_OAUTH_TOKEN'):
@@ -74,6 +75,15 @@ def check_claude(cfg, env):
     if any(not (m.startswith('claude-') or m in {'opus', 'sonnet', 'haiku', 'default'}) for m in models):
         return 'An unapproved model override remains in the Enterprise environment.'
     return None
+
+
+def route_choice(cfg, key):
+    """A route key from the private config; server1/server2 and z1/z2 name routes 1 and 2."""
+    key = {'server1': '1', 'server2': '2', 'z1': '1', 'z2': '2'}.get(key, key)
+    if key not in cfg['routes']:
+        names = ', '.join({'1': 'server1', '2': 'server2'}.get(k, k) for k in cfg['routes'])
+        raise LauncherError(f'Unknown route; use one of {names} (1/2 and z1/z2 remain aliases).')
+    return key
 
 
 def clean_env(cfg):
@@ -343,10 +353,7 @@ def main():
         argv=paperclip_args(cfg,args)
         os.execve(cfg['paperclip'],argv,env)
     if name == 'zf-zq':
-        key = args.pop(0) if args else 'local'
-        key = {'server1':'1','server2':'2','z1':'1','z2':'2'}.get(key,key)
-        if key not in cfg['routes']:
-            raise ValueError('Use local, server1 or server2 (1/2 remain aliases).')
+        key = route_choice(cfg, args.pop(0) if args else 'local')
         prompt = ' '.join(args) if args else sys.stdin.read()
         r = cfg['routes'][key]
         result = request(r['url']+'/chat/completions', {'model':r['model'],
@@ -365,10 +372,7 @@ def main():
         os.execve(cfg['claude'], [cfg['claude'], *(['--dangerously-skip-permissions'] if yolo else []), *args], env)
     key = {'zf-server1':'1', 'zf-server2':'2', 'zf-z1':'1', 'zf-z2':'2', 'zf-local':'local', 'zf-qwen':'local'}.get(name)
     if name == 'zf-orca':
-        key = os.environ.get('ZF_MODEL', 'local')
-        key = {'server1':'1','server2':'2','z1':'1','z2':'2'}.get(key,key)
-        if key not in cfg['routes']:
-            raise ValueError('ZF_MODEL must be local, server1 or server2 (1/2 remain aliases).')
+        key = route_choice(cfg, os.environ.get('ZF_MODEL', 'local'))
         if 'dispatch' in args:
             # Orca's built-in Claude adapter is read-only; other adapters have separate credentials.
             if '--agent' not in args or args[args.index('--agent')+1] != 'claude':

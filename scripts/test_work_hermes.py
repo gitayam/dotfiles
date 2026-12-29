@@ -941,5 +941,32 @@ class ConfiguredRoutes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'approved full-context route'):
             model_policy(dict(routes=routes,auxiliary_models={'vision':'2'}))
 
+    def test_launchers_take_every_configured_route_key(self):
+        # server2 answers to its new and its old model name, here as two routes on one address.
+        routes=dict(ROUTES,**{'2':MUSE,'is4-muse':IS4,'gptoss':dict(ROUTES['2'],name='Server2 old name')})
+        cfg=dict(CFG,routes=routes,claude='/approved/claude',orca='/approved/orca')
+        with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',['zf-zq','is4-muse','synthetic']),\
+             patch.object(ai,'request',return_value={'choices':[{'message':{'content':'ok'}}]}) as req,redirect_stdout(io.StringIO()):
+            self.assertEqual(ai.main(),0)
+        self.assertEqual((req.call_args.args[0],req.call_args.args[1]['model']),(IS4['url']+'/chat/completions',IS4['model']))
+        with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',['zf-orca','agents']),\
+             patch.dict(os.environ,{'ZF_MODEL':'is4-muse'}),patch.object(ai.os,'execve',side_effect=RuntimeError('captured')) as run:
+            with self.assertRaisesRegex(RuntimeError,'captured'):ai.main()
+        env=run.call_args.args[2]
+        self.assertEqual((env['ANTHROPIC_BASE_URL'],env['ANTHROPIC_MODEL']),('http://192.0.2.4:8031',IS4['model']))
+        for key in routes:
+            self.assertIsNone(ai.check_claude(cfg,ai.model_env(cfg,key,{})),key)
+        self.assertIsNotNone(ai.check_claude(cfg,dict(ai.model_env(cfg,'gptoss',{}),ANTHROPIC_MODEL=MUSE['model'])))
+        for argv,env in [(['zf-zq','nine','x'],{}),(['zf-orca','agents'],{'ZF_MODEL':'nine'})]:
+            with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',argv),patch.dict(os.environ,env):
+                with self.assertRaisesRegex(ai.LauncherError,'local, server1, server2, is4-muse, gptoss'):ai.main()
+        served=lambda url,timeout:{'data':[{'id':r['model']} for r in routes.values() if r['url']+'/models'==url]}
+        out=io.StringIO()
+        with patch.object(ai,'config',return_value=cfg),patch.object(sys,'argv',['zf-status']),\
+             patch.object(ai,'request',side_effect=served),redirect_stdout(out):
+            self.assertEqual(ai.main(),0)
+        self.assertEqual([line.split()[0] for line in out.getvalue().splitlines()],['local','server1','server2','is4-muse','gptoss'])
+        self.assertNotIn('MISSING',out.getvalue())
+
 
 if __name__=='__main__':unittest.main()
