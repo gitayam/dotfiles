@@ -229,6 +229,22 @@ def role_max_turns(cfg):
     return limits
 
 
+def role_budget_warning_ratio(cfg):
+    """Validated private step-budget warning ratio: None when the key is absent.
+
+    Written as agent.budget_warning_ratio into every role profile, so a worker is
+    warned once at this fraction of its step limit instead of Hermes's default.
+    A change rewrites each role's config.yaml, which the Paperclip qualification
+    pins: plan a new acceptance run.
+    """
+    if 'role_budget_warning_ratio' not in cfg:
+        return None
+    value=cfg['role_budget_warning_ratio']
+    if isinstance(value,bool) or not isinstance(value,(int,float)) or not 0.5<=value<=0.95:
+        raise ValueError('role_budget_warning_ratio must be a number from 0.5 to 0.95.')
+    return value
+
+
 DEFAULT_REQUEST_TIMEOUT_SECONDS=120
 
 
@@ -340,6 +356,7 @@ def model_policy(cfg):
     for name in ['kanban_max_in_progress','kanban_max_in_progress_per_profile']:
         kanban_limit(cfg,name)
     role_max_turns(cfg)
+    role_budget_warning_ratio(cfg)
     route_request_timeouts(cfg)
     roles=cfg.get('role_models',{})
     auxiliary=cfg.get('auxiliary_models',{})
@@ -774,7 +791,7 @@ def main():
                       'vibe':managed_command('vibe',home),'dsh':DSH}}
     for name in ['role_models','auxiliary_models','delegation_model','kanban_auto_decompose',
                  'kanban_max_in_progress','kanban_max_in_progress_per_profile','role_max_turns',
-                 'kanban_sleep_compensate','role_refuse_plugins','power_hold_below_percent',
+                 'role_budget_warning_ratio','kanban_sleep_compensate','role_refuse_plugins','power_hold_below_percent',
                  'route_request_timeout_seconds','hermes_routes','harness_routes']:
         if name in saved:cfg[name]=saved[name]
     if a.sleep_compensate:cfg['kanban_sleep_compensate']=True

@@ -408,6 +408,12 @@ one night with their work finished or nearly so. It rewrites that role's
 run with it. A task's native `--max-runtime`
 is the separate whole-worker cap; set it and `--max-retries 1` for one attempt.
 Large assignments need bounded milestones or an explicit profile budget change.
+The private input `role_budget_warning_ratio` (a number from 0.5 to 0.95, for
+example `0.75`) sets `agent.budget_warning_ratio` in every role profile, so a
+worker is warned once at that fraction of its step limit; absent, Hermes's own
+default applies (0.9 for Kanban workers). A change rewrites each role's
+`config.yaml`, which the Paperclip qualification pins, so plan a new acceptance
+run with it.
 
 Each route's provider entry carries `request_timeout_seconds`: how long Hermes
 waits for the route's first byte. Past it the call fails, the session moves to its

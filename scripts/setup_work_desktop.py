@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from setup_work_hermes import hermes_config, write, install_issue_strategy, model_policy, role_max_turns
+from setup_work_hermes import hermes_config, write, install_issue_strategy, model_policy, role_max_turns, role_budget_warning_ratio
 
 ROLES = {
     'zf-planner': 'Plan company engineering work: inspect requirements and source, write bounded tasks and acceptance criteria. Do not implement source changes.',
@@ -36,7 +36,7 @@ def desktop_config(existing):
     return cfg
 
 
-def worker_config(existing,routes,workspace,default,auxiliary_models=None,delegation_model=None,max_turns=None,refuse_plugins=False,request_timeouts=None,hermes_routes=None):
+def worker_config(existing,routes,workspace,default,auxiliary_models=None,delegation_model=None,max_turns=None,refuse_plugins=False,request_timeouts=None,hermes_routes=None,budget_warning_ratio=None):
     # kanban_auto_decompose is deliberately not passed: the dispatcher reads the root config, and
     # the Paperclip qualification pins each role config's hash, so roles keep auto_decompose on.
     # hermes_routes is: a role carries its session on the routes the root config may use.
@@ -48,6 +48,7 @@ def worker_config(existing,routes,workspace,default,auxiliary_models=None,delega
     cfg['agent'].setdefault('max_turns',16)
     # A private role_max_turns entry wins over the profile's own value; absent, that value stays.
     if max_turns is not None:cfg['agent']['max_turns']=max_turns
+    if budget_warning_ratio is not None:cfg['agent']['budget_warning_ratio']=budget_warning_ratio
     if refuse_plugins:refuse_role_plugins(cfg)
     # Native -q policy requires a separate approval for arbitrary Python cells.
     # Do not advertise that unavailable tool to unattended workers or widen policy.
@@ -116,7 +117,7 @@ def main():
         existing=yaml.safe_load(config.read_text()) if config.exists() else {}
         configured=worker_config(existing or {},cfg['routes'],workspace,
             role_models.get(name,cfg['default_model']),auxiliary_models,cfg.get('delegation_model'),
-            max_turns=role_max_turns(cfg).get(name),refuse_plugins=cfg.get('role_refuse_plugins') is True,
+            max_turns=role_max_turns(cfg).get(name),budget_warning_ratio=role_budget_warning_ratio(cfg),refuse_plugins=cfg.get('role_refuse_plugins') is True,
             request_timeouts=cfg.get('route_request_timeout_seconds'),hermes_routes=cfg.get('hermes_routes'))
         write(config,yaml.safe_dump(configured,sort_keys=False),args.apply)
         soul=target/'SOUL.md';text=soul.read_text() if soul.exists() else ''
