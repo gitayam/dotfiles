@@ -77,7 +77,7 @@ class Protocol(unittest.TestCase):
     def test_a_refresh_keeps_a_qualification_only_on_a_scheduler_file_a_battery_accepted(self):
         stages=sorted(ACCEPTED_STAGE_SHA256,key=ACCEPTED_STAGE_SHA256.get)
         self.assertEqual([ACCEPTED_STAGE_SHA256[k] for k in stages],['2026.1106.0','2026.1202.0','2026.1221.0'])
-        for accepted in (old,new):
+        for accepted in stages:
             self.assertTrue(qualified_after_refresh(True,True,accepted))
             self.assertFalse(qualified_after_refresh(True,False,accepted),'a pinned file or a role changed')
             self.assertFalse(qualified_after_refresh(False,True,accepted),'a refresh never qualifies by itself')
