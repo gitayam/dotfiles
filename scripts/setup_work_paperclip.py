@@ -162,6 +162,7 @@ def instructions(role,workspace):
     return f'''# Paperclip-owned Hermes work
 
 {role_text}
+Never end a run by announcing what you will do next: do the step or finish the phase.
 
 Reuse your existing Hermes profile, memory and company-coding-stack skill.
 Company workspace: {workspace}. Paperclip is the sole scheduler for this issue;
